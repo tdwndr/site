@@ -1,0 +1,20 @@
+{
+  "name": "tedw-site",
+  "private": true,
+  "type": "module",
+  "description": "Static site, plus the Netlify Functions behind /tools/butler.",
+  "scripts": {
+    "test": "node --test netlify/butler/test/*.test.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
+    "@netlify/blobs": "^11.1.13",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@netlify/functions": "^7.0.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

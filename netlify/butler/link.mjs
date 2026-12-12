@@ -1,0 +1,136 @@
+// Reads a web page well enough to file it: title, description, site, main text and
+// any structured data (recipes, products, events). No headless browser, so pages
+// that need JavaScript give less, and Claude works with what there is.
+
+const MAX_BYTES = 2_500_000;
+const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+export function extractUrls(text = "") {
+  const found = text.match(/\bhttps?:\/\/[^\s<>"'`]+/gi) ?? [];
+  return found.map((u) => u.replace(/[)\].,;:!?’”]+$/, ""));
+}
+
+function isFetchable(url) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  if (!/^https?:$/.test(u.protocol)) return false;
+  const h = u.hostname;
+  if (h === "localhost" || h.endsWith(".local") || h.endsWith(".internal")) return false;
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.)/.test(h) || h.includes(":")) return false;
+  return true;
+}
+
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", hellip: "…", mdash: "—", ndash: "–", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", pound: "£", euro: "€" };
+export function decodeEntities(s = "") {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+    if (e[0] === "#") {
+      const n = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      try { return String.fromCodePoint(n); } catch { return m; }
+    }
+    return ENTITIES[e.toLowerCase()] ?? m;
+  });
+}
+
+function attrs(tag) {
+  const out = {};
+  for (const m of tag.matchAll(/([\w:-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+    out[m[1].toLowerCase()] = decodeEntities(m[3] ?? m[4] ?? m[5] ?? "");
+  }
+  return out;
+}
+
+const clean = (s) => decodeEntities(s).replace(/\s+/g, " ").trim();
+
+export function parseHtml(html, url) {
+  const meta = {};
+  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const a = attrs(m[0]);
+    const k = (a.property || a.name || a.itemprop || "").toLowerCase();
+    if (k && a.content && !(k in meta)) meta[k] = a.content.trim();
+  }
+  const titleTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
+  const canonical = [...html.matchAll(/<link\b[^>]*>/gi)].map((m) => attrs(m[0]))
+    .find((a) => (a.rel || "").toLowerCase() === "canonical")?.href;
+
+  const jsonLd = [...html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)]
+    .map((m) => m[1].trim()).join("\n").slice(0, 4000);
+
+  let body = html
+    .replace(/<(script|style|noscript|svg|template|iframe)[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ");
+  const main = body.match(/<article[\s\S]*<\/article>/i)?.[0] ?? body.match(/<main[\s\S]*<\/main>/i)?.[0];
+  if (main && main.length > 800) body = main;
+  else body = body.replace(/<(nav|footer|header|aside|form)[\s\S]*?<\/\1>/gi, " ");
+  const text = clean(body.replace(/<\/(p|div|li|h\d|tr|br)>/gi, "\n").replace(/<[^>]+>/g, " ")).slice(0, 7000);
+
+  let absCanonical = null;
+  try { absCanonical = canonical ? new URL(canonical, url).href : null; } catch {}
+
+  return {
+    url: absCanonical && absCanonical.startsWith("http") ? absCanonical : url,
+    title: clean(meta["og:title"] || meta["twitter:title"] || titleTag || "") || null,
+    description: clean(meta["og:description"] || meta.description || meta["twitter:description"] || "") || null,
+    siteName: meta["og:site_name"] || null,
+    type: meta["og:type"] || null,
+    image: meta["og:image"] || meta["twitter:image"] || null,
+    published: meta["article:published_time"] || null,
+    price: meta["product:price:amount"] || meta["og:price:amount"] || null,
+    priceCurrency: meta["product:price:currency"] || meta["og:price:currency"] || null,
+    jsonLd: jsonLd || null,
+    text: text || null,
+  };
+}
+
+async function readCapped(res) {
+  const reader = res.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks = [];
+  let size = 0;
+  while (size < MAX_BYTES) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.length;
+  }
+  reader.cancel().catch(() => {});
+  const out = new Uint8Array(Math.min(size, MAX_BYTES));
+  let o = 0;
+  for (const c of chunks) { out.set(c.subarray(0, out.length - o), o); o += c.length; if (o >= out.length) break; }
+  return out;
+}
+
+async function youtube(url, fetchImpl, signal) {
+  const res = await fetchImpl(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, { signal });
+  if (!res.ok) return null;
+  const j = await res.json();
+  return { url, title: j.title, description: `Video by ${j.author_name}`, siteName: "YouTube", type: "video", image: j.thumbnail_url, text: null };
+}
+
+export async function fetchLink(url, { fetchImpl = fetch, timeoutMs = 8000 } = {}) {
+  if (!isFetchable(url)) return { url, error: "Not a public web address" };
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const host = new URL(url).hostname.replace(/^www\.|^m\./, "");
+    if (host === "youtube.com" || host === "youtu.be") {
+      const y = await youtube(url, fetchImpl, signal).catch(() => null);
+      if (y) return y;
+    }
+    const res = await fetchImpl(url, {
+      redirect: "follow", signal,
+      headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml,application/pdf,image/*;q=0.8,*/*;q=0.5", "accept-language": "en-GB,en;q=0.9" },
+    });
+    const finalUrl = res.url || url;
+    const type = (res.headers.get("content-type") || "").toLowerCase();
+    if (!res.ok) return { url: finalUrl, error: `The site answered ${res.status}` };
+    if (type.includes("application/pdf")) return { url: finalUrl, binary: { mime: "application/pdf", bytes: await readCapped(res) } };
+    if (type.startsWith("image/")) return { url: finalUrl, binary: { mime: type.split(";")[0], bytes: await readCapped(res) } };
+    const bytes = await readCapped(res);
+    const charset = type.match(/charset=([\w-]+)/)?.[1] ?? "utf-8";
+    let html;
+    try { html = new TextDecoder(charset).decode(bytes); } catch { html = new TextDecoder().decode(bytes); }
+    if (!type.includes("html") && !/^\s*</.test(html)) return { url: finalUrl, text: html.slice(0, 7000) };
+    return parseHtml(html, finalUrl);
+  } catch (e) {
+    return { url, error: e.name === "TimeoutError" ? "The page took too long to load" : "Couldn't load the page" };
+  }
+}

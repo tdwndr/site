@@ -1,0 +1,26 @@
+{
+  "name": "Butler",
+  "short_name": "Butler",
+  "description": "Everything you’ve sent, filed.",
+  "id": "/butler/",
+  "start_url": "/butler/",
+  "scope": "/butler/",
+  "display": "standalone",
+  "background_color": "#FAF8F3",
+  "theme_color": "#FAF8F3",
+  "icons": [
+    { "src": "/butler/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/butler/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ],
+  "share_target": {
+    "action": "/api/butler/capture?source=android",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [{ "name": "file", "accept": ["image/*", "application/pdf"] }]
+    }
+  }
+}

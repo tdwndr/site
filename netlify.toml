@@ -3,3 +3,8 @@
   # command left over in the Netlify UI settings.
   command = "echo 'static site, no build step'"
   publish = "."
+
+# Butler (/butler/): its server side lives in netlify/functions, with shared code in
+# netlify/butler. See netlify/butler/README.md.
+[functions]
+  directory = "netlify/functions"
