@@ -2,9 +2,9 @@
   "name": "tedw-site",
   "private": true,
   "type": "module",
-  "description": "Static site, plus the Netlify Functions behind the Butler Telegram bot.",
+  "description": "Static site, plus the Netlify Functions that file what I share into Notion.",
   "scripts": {
-    "test": "node --test netlify/butler/test/*.test.mjs"
+    "test": "node --test netlify/capture/test/*.test.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",

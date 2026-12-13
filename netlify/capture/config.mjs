@@ -1,4 +1,4 @@
-// Settings for the butler, read from Netlify environment variables.
+// Settings, read from Netlify environment variables.
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 export function env(key, fallback = undefined) {
@@ -18,9 +18,9 @@ export const KIND_LABELS = {
 };
 
 export const config = {
-  get model() { return env("BUTLER_MODEL", "claude-opus-5-5"); },
-  get effort() { return env("BUTLER_EFFORT", "low"); },
-  get timezone() { return env("BUTLER_TIMEZONE", "Europe/London"); },
+  get model() { return env("CAPTURE_MODEL", "claude-opus-5-5"); },
+  get effort() { return env("CAPTURE_EFFORT", "low"); },
+  get timezone() { return env("CAPTURE_TIMEZONE", "Europe/London"); },
   get telegramToken() { return env("TELEGRAM_BOT_TOKEN"); },
   get ownerId() { return env("TELEGRAM_OWNER_ID"); },
   get notionToken() { return env("NOTION_TOKEN"); },
@@ -33,8 +33,8 @@ export const config = {
 };
 
 function secret() {
-  const s = env("BUTLER_SECRET");
-  if (!s || s.length < 24) throw new Error("BUTLER_SECRET is missing or shorter than 24 characters.");
+  const s = env("CAPTURE_SECRET");
+  if (!s || s.length < 24) throw new Error("CAPTURE_SECRET is missing or shorter than 24 characters.");
   return s;
 }
 
@@ -55,3 +55,21 @@ export function localDate(date = new Date(), tz = config.timezone) {
   const get = (t) => parts.find((p) => p.type === t)?.value;
   return { iso: `${get("year")}-${get("month")}-${get("day")}`, weekday: get("weekday") };
 }
+
+// Local wall-clock time, as Notion takes it alongside a time zone: 2026-12-13T14:05:00.
+export function localIso(date = new Date(), tz = config.timezone) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(date);
+  const get = (t) => parts.find((p) => p.type === t)?.value;
+  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}`;
+}
+
+// A readable label for a sending session: "Sun 13 Dec 2026, 14:05".
+export function sessionLabel(date = new Date(), tz = config.timezone) {
+  const d = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short", year: "numeric" }).format(date).replace(/,/g, "");
+  const t = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+  return `${d}, ${t}`;
+}
+
+export const AREAS = { personal: "Personal", work: "Work" };

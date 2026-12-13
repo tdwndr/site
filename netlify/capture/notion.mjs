@@ -1,0 +1,405 @@
+// The Notion side: two databases, "Items" and "Collections", inside a page shared with
+// the integration. They're created on first use, and any property that goes missing is
+// put back.
+import { Client } from "@notionhq/client";
+import { AREAS, config, KIND_LABELS, localIso, sessionLabel } from "./config.mjs";
+
+export const ITEMS = "Items";
+export const COLLECTIONS = "Collections";
+export const STATUS = { filing: "Filing", inbox: "Inbox", done: "Done", failed: "Couldn’t file" };
+export const COLLECTION_STATUS = { active: "Active", retired: "Retired" };
+// Messages sent within this long of the last one belong to the same session.
+export const SESSION_GAP_MS = 10 * 60_000;
+
+const KIND_COLOURS = { read: "blue", watch: "purple", listen: "pink", buy: "orange", receipt: "green", place: "brown", recipe: "yellow", event: "red", todo: "red", idea: "yellow", reference: "gray", note: "default" };
+const AREA_OPTIONS = { select: { options: [{ name: AREAS.personal, color: "blue" }, { name: AREAS.work, color: "orange" }] } };
+
+export const COLLECTION_PROPERTIES = {
+  Name: { title: {} },
+  Area: AREA_OPTIONS,
+  Summary: { rich_text: {} },
+  Status: { select: { options: [{ name: COLLECTION_STATUS.active, color: "green" }, { name: COLLECTION_STATUS.retired, color: "gray" }] } },
+};
+
+export const ITEM_PROPERTIES = {
+  Name: { title: {} },
+  Status: { select: { options: [
+    { name: STATUS.filing, color: "gray" }, { name: STATUS.inbox, color: "blue" },
+    { name: STATUS.done, color: "green" }, { name: STATUS.failed, color: "red" },
+  ] } },
+  Category: { select: { options: Object.entries(KIND_LABELS).map(([k, name]) => ({ name, color: KIND_COLOURS[k] })) } },
+  Area: AREA_OPTIONS,
+  Summary: { rich_text: {} },
+  Why: { rich_text: {} },
+  Tags: { multi_select: { options: [] } },
+  Link: { url: {} },
+  Due: { date: {} },
+  Amount: { number: { format: "number_with_commas" } },
+  Currency: { select: { options: [] } },
+  Sent: { date: {} },
+  Message: { rich_text: {} },
+  From: { rich_text: {} },
+  Session: { rich_text: {} },
+};
+
+// Added separately, so a workspace that refuses one of them still gets everything else.
+const relationTo = (collectionsDs) => ({ Collection: { relation: { data_source_id: collectionsDs, dual_property: { synced_property_name: "Items" } } } });
+const ITEM_EXTRAS = { Place: { place: {} } };
+const COLLECTION_ROLLUPS = {
+  "Item count": { rollup: { function: "count", relation_property_name: "Items", rollup_property_name: "Name" } },
+  "Last added": { rollup: { function: "latest_date", relation_property_name: "Items", rollup_property_name: "Sent" } },
+};
+
+let client = null;
+let dbs = null;
+let lastSession = null;
+export function notion() {
+  if (!config.notionToken) throw new Error("NOTION_TOKEN is not set.");
+  client ??= new Client({ auth: config.notionToken, timeoutMs: 15000 });
+  return client;
+}
+export function resetNotionForTests() { client = null; dbs = null; lastSession = null; }
+
+export const text = (s, max = 2000) => [{ type: "text", text: { content: String(s ?? "").slice(0, max) } }];
+const para = (s) => ({ type: "paragraph", paragraph: { rich_text: text(s) } });
+const plain = (prop) => (prop?.title ?? prop?.rich_text ?? []).map((t) => t.plain_text ?? t.text?.content ?? "").join("");
+const mention = (id) => ({ type: "mention", mention: { type: "page", page: { id } } });
+
+async function childDatabases(pageId) {
+  const found = {};
+  let cursor;
+  do {
+    const res = await notion().blocks.children.list({ block_id: pageId, start_cursor: cursor, page_size: 100 });
+    for (const b of res.results) if (b.type === "child_database") found[b.child_database.title] ??= b.id;
+    cursor = res.has_more ? res.next_cursor : undefined;
+  } while (cursor);
+  return found;
+}
+
+// Finds a database by title in the shared page, or creates it, then adds any missing
+// properties. Returns its data source ID and current properties.
+async function ensureOne(existingId, title, properties, notes) {
+  const n = notion();
+  if (!existingId) {
+    const db = await n.databases.create({
+      parent: { type: "page_id", page_id: config.notionPageId },
+      title: text(title),
+      initial_data_source: { properties },
+    });
+    const ds = db.data_sources[0].id;
+    return { database: db.id, ds, properties: (await n.dataSources.retrieve({ data_source_id: ds })).properties };
+  }
+  const db = await n.databases.retrieve({ database_id: existingId });
+  const ds = db.data_sources[0].id;
+  let current = (await n.dataSources.retrieve({ data_source_id: ds })).properties;
+  const missing = Object.fromEntries(Object.entries(properties).filter(([name]) => !current[name]));
+  if (Object.keys(missing).length) {
+    current = (await n.dataSources.update({ data_source_id: ds, properties: missing })).properties;
+    notes.push(`Put back ${Object.keys(missing).join(", ")} in ${title}.`);
+  }
+  return { database: existingId, ds, properties: current };
+}
+
+// Properties that make things nicer but aren't essential. A failure is noted, not thrown.
+async function addOptional(target, title, wanted, notes) {
+  const missing = Object.entries(wanted).filter(([name]) => !target.properties[name]);
+  for (const [name, def] of missing) {
+    try {
+      target.properties = (await notion().dataSources.update({ data_source_id: target.ds, properties: { [name]: def } })).properties;
+    } catch (e) {
+      notes.push(`Couldn’t add ${name} to ${title}: ${e.message}`);
+    }
+  }
+}
+
+// Finds or creates both databases. Collections comes first so Items can relate to it.
+export async function ensureDatabases() {
+  if (dbs) return dbs;
+  if (!config.notionPageId) throw new Error("NOTION_PAGE_ID is not set.");
+  const notes = [];
+  const found = await childDatabases(config.notionPageId);
+  const collections = await ensureOne(found[COLLECTIONS], COLLECTIONS, COLLECTION_PROPERTIES, notes);
+  const items = await ensureOne(found[ITEMS], ITEMS, { ...ITEM_PROPERTIES, ...relationTo(collections.ds) }, notes);
+  await addOptional(items, ITEMS, ITEM_EXTRAS, notes);
+  // The relation adds "Items" to Collections; the rollups need it.
+  collections.properties = (await notion().dataSources.retrieve({ data_source_id: collections.ds })).properties;
+  if (collections.properties.Items) await addOptional(collections, COLLECTIONS, COLLECTION_ROLLUPS, notes);
+  else notes.push("Collections has no Items relation, so item counts are off. Re-add the Collection relation in Items.");
+  dbs = { items, collections, notes };
+  return dbs;
+}
+
+export async function databaseUrl() {
+  const { items } = await ensureDatabases();
+  const ds = await notion().dataSources.retrieve({ data_source_id: items.ds });
+  return ds.url ?? null;
+}
+
+// Puts a file into Notion and returns the upload ID.
+export async function upload({ bytes, mime, name }) {
+  const n = notion();
+  const filename = name || `file.${mime.split("/")[1] || "bin"}`;
+  const up = await n.fileUploads.create({ mode: "single_part", filename, content_type: mime });
+  await n.fileUploads.send({ file_upload_id: up.id, file: { filename, data: new Blob([bytes], { type: mime }) } });
+  return up.id;
+}
+
+// Puts a file into Notion and returns the block that shows it.
+export async function uploadBlock(file) {
+  const id = await upload(file);
+  const { mime } = file;
+  const type = mime.startsWith("image/") ? "image" : mime === "application/pdf" ? "pdf" : mime.startsWith("audio/") ? "audio" : mime.startsWith("video/") ? "video" : "file";
+  return { type, [type]: { type: "file_upload", file_upload: { id } } };
+}
+
+// ---------- sessions ----------
+
+// The session a message sent at `sentAt` belongs to: the latest item's, if that was
+// sent within the gap, otherwise a new one labelled with the time.
+export async function sessionFor(sentAt) {
+  const at = +sentAt;
+  if (lastSession && Math.abs(at - lastSession.at) <= SESSION_GAP_MS) {
+    lastSession.at = Math.max(at, lastSession.at);
+    return lastSession.label;
+  }
+  const { items } = await ensureDatabases();
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { property: "Session", rich_text: { is_not_empty: true } },
+    sorts: [{ timestamp: "created_time", direction: "descending" }],
+    page_size: 1,
+  });
+  const latest = res.results[0];
+  const label = latest && Math.abs(at - new Date(latest.created_time)) <= SESSION_GAP_MS
+    ? plain(latest.properties.Session)
+    : sessionLabel(new Date(at));
+  lastSession = { at, label };
+  return label;
+}
+
+const brief = (p) => ({ id: p.id.replace(/-/g, ""), title: plain(p.properties.Name), summary: plain(p.properties.Summary), category: p.properties.Category?.select?.name ?? null });
+
+// Other items sent in the same session, oldest first.
+export async function sessionItems(label, { exclude = [] } = {}) {
+  const { items } = await ensureDatabases();
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { property: "Session", rich_text: { equals: label } },
+    sorts: [{ timestamp: "created_time", direction: "ascending" }],
+    page_size: 30,
+  });
+  const skip = new Set(exclude.map((id) => id.replace(/-/g, "")));
+  return res.results.filter((p) => !p.in_trash && !skip.has(p.id.replace(/-/g, ""))).map(brief);
+}
+
+// Links new items to what else was sent in the same session, both ways.
+export async function linkSession(newIds, earlier) {
+  const n = notion();
+  const line = (ids) => ({ type: "paragraph", paragraph: { rich_text: [...text("Sent with "), ...ids.slice(0, 20).flatMap((id, i) => (i ? [...text(", "), mention(id)] : [mention(id)]))] } });
+  const earlierIds = earlier.map((e) => e.id);
+  for (const id of newIds) {
+    const others = [...earlierIds, ...newIds.filter((x) => x !== id)];
+    if (others.length) await n.blocks.children.append({ block_id: id, children: [line(others)] });
+  }
+  for (const id of earlierIds.slice(-10)) await n.blocks.children.append({ block_id: id, children: [line(newIds)] });
+}
+
+// ---------- items ----------
+
+// Saves what was shared straight away, before it's filed, so nothing can be lost.
+export async function createEntry({ title, text: sent, url, fileBlock, from, sentAt, session }) {
+  const { items } = await ensureDatabases();
+  const children = [];
+  if (fileBlock) children.push(fileBlock);
+  if (sent) children.push({ type: "quote", quote: { rich_text: text(sent) } });
+  if (from) children.push(para(`Forwarded from ${from}`));
+  const page = await notion().pages.create({
+    parent: { data_source_id: items.ds },
+    properties: {
+      Name: { title: text(title || "Untitled", 200) },
+      Status: { select: { name: STATUS.filing } },
+      Sent: { date: { start: localIso(sentAt), time_zone: config.timezone } },
+      Session: { rich_text: text(session) },
+      ...(sent ? { Message: { rich_text: text(sent) } } : {}),
+      ...(from ? { From: { rich_text: text(from) } } : {}),
+      ...(url ? { Link: { url } } : {}),
+    },
+    children,
+  });
+  return { id: page.id.replace(/-/g, ""), url: page.url };
+}
+
+// Reads back what was shared, so an unfinished entry can be filed later.
+export async function readEntry(pageId) {
+  const n = notion();
+  const page = await n.pages.retrieve({ page_id: pageId });
+  const { results } = await n.blocks.children.list({ block_id: pageId, page_size: 20 });
+  const quote = results.find((b) => b.type === "quote");
+  const media = results.find((b) => ["image", "pdf", "file", "audio", "video"].includes(b.type));
+  let file = null;
+  if (media) {
+    const f = media[media.type];
+    const src = f.type === "file" ? f.file.url : f.external?.url;
+    const ext = (new URL(src).pathname.split(".").pop() || "").toLowerCase();
+    const mime = media.type === "pdf" ? "application/pdf" : media.type === "image" ? ({ png: "image/png", gif: "image/gif", webp: "image/webp" }[ext] ?? "image/jpeg") : "application/octet-stream";
+    file = { src, mime, name: f.name ?? null };
+  }
+  const p = page.properties;
+  return {
+    text: plain(p.Message) || (quote ? quote.quote.rich_text.map((t) => t.plain_text ?? t.text?.content).join("") : null),
+    url: p.Link?.url ?? null,
+    from: plain(p.From) || null,
+    session: plain(p.Session) || null,
+    file,
+    createdTime: page.created_time,
+  };
+}
+
+const facts = (f) => {
+  const out = [];
+  const add = (label, v) => v && out.push(`${label}: ${v}`);
+  if (f.receipt) { add("Merchant", f.receipt.merchant); add("Date", f.receipt.date); add("Category", f.receipt.category); }
+  if (f.product) { add("Product", f.product.name); add("Price", f.product.price != null ? `${f.product.price} ${f.product.currency ?? ""}`.trim() : null); add("From", f.product.store); }
+  if (f.place) { add("Place", f.place.name); add("Area", f.place.area); add("Address", f.place.address); }
+  if (f.event) { add("Event", f.event.name); add("When", [f.event.date, f.event.time].filter(Boolean).join(", ")); add("Where", f.event.venue); }
+  return out;
+};
+
+// Writes the filing onto the entry. `cover` is a Notion file object; `place` needs
+// real coordinates, so it's only set when they were shared or found in a maps link.
+export async function fileEntry(pageId, f, { link = null, cover = null, place = null, collectionId = null } = {}) {
+  const n = notion();
+  const { items } = await ensureDatabases();
+  const amount = f.receipt?.total ?? f.product?.price ?? null;
+  const currency = f.receipt?.currency ?? f.product?.currency ?? null;
+  const properties = {
+    Name: { title: text(f.title, 200) },
+    Status: { select: { name: STATUS.inbox } },
+    Category: { select: { name: KIND_LABELS[f.kind] ?? KIND_LABELS.note } },
+    Area: { select: { name: AREAS[f.area] ?? AREAS.personal } },
+    Summary: { rich_text: text(f.summary) },
+    Why: { rich_text: f.why ? text(f.why) : [] },
+    Tags: { multi_select: [...new Set((f.tags ?? []).map((t) => t.toLowerCase().replace(/,/g, " ").trim()).filter(Boolean))].slice(0, 6).map((name) => ({ name })) },
+    Due: { date: /^\d{4}-\d{2}-\d{2}$/.test(f.due ?? "") ? { start: f.due } : null },
+    Amount: { number: typeof amount === "number" ? amount : null },
+    Currency: { select: currency ? { name: currency.toUpperCase().slice(0, 10) } : null },
+    ...(link ? { Link: { url: link } } : {}),
+    ...(collectionId && items.properties.Collection ? { Collection: { relation: [{ id: collectionId }] } } : {}),
+    ...(place && items.properties.Place ? { Place: { place: place } } : {}),
+  };
+  await n.pages.update({ page_id: pageId, properties, ...(cover ? { cover } : {}) });
+  const children = [];
+  const lines = facts(f);
+  if (lines.length) children.push(...lines.map((l) => ({ type: "bulleted_list_item", bulleted_list_item: { rich_text: text(l) } })));
+  if (f.keyText) children.push({ type: "code", code: { language: "plain text", rich_text: text(f.keyText) } });
+  if (children.length) await n.blocks.children.append({ block_id: pageId, children });
+}
+
+export async function markFailed(pageId, reason) {
+  await notion().pages.update({
+    page_id: pageId,
+    properties: { Status: { select: { name: STATUS.failed } }, Summary: { rich_text: text(`Couldn’t file this: ${reason}`) } },
+  });
+}
+
+export const setStatus = (pageId, status) => notion().pages.update({ page_id: pageId, properties: { Status: { select: { name: status } } } });
+export const trash = (pageId) => notion().pages.update({ page_id: pageId, in_trash: true });
+export const setCollection = (pageId, collectionId) => notion().pages.update({ page_id: pageId, properties: { Collection: { relation: [{ id: collectionId }] } } });
+
+export async function addNote(pageId, note) {
+  const n = notion();
+  await n.blocks.children.append({ block_id: pageId, children: [para(`Note: ${note}`)] });
+  const page = await n.pages.retrieve({ page_id: pageId });
+  if (!page.properties.Why?.rich_text?.length) {
+    await n.pages.update({ page_id: pageId, properties: { Why: { rich_text: text(note) } } });
+  }
+  return page;
+}
+
+// Entries saved more than `olderThanMs` ago that were never filed.
+export async function unfinished(olderThanMs = 120_000) {
+  const before = new Date(Date.now() - olderThanMs).toISOString();
+  const { items } = await ensureDatabases();
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { and: [
+      { property: "Status", select: { equals: STATUS.filing } },
+      { timestamp: "created_time", created_time: { before } },
+    ] },
+    sorts: [{ timestamp: "created_time", direction: "ascending" }],
+    page_size: 25,
+  });
+  return res.results.map((p) => ({ id: p.id.replace(/-/g, ""), createdTime: p.created_time }));
+}
+
+// Recent filed items that aren't in a collection yet: candidates to group.
+export async function unsortedItems({ exclude = [], limit = 40 } = {}) {
+  const { items } = await ensureDatabases();
+  if (!items.properties.Collection) return [];
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { and: [
+      { property: "Collection", relation: { is_empty: true } },
+      { property: "Status", select: { does_not_equal: STATUS.filing } },
+      { property: "Status", select: { does_not_equal: STATUS.failed } },
+    ] },
+    sorts: [{ timestamp: "created_time", direction: "descending" }],
+    page_size: limit,
+  });
+  const skip = new Set(exclude.map((id) => id.replace(/-/g, "")));
+  return res.results.filter((p) => !p.in_trash && !skip.has(p.id.replace(/-/g, ""))).map(brief);
+}
+
+// ---------- collections ----------
+
+export async function listCollections() {
+  const { collections } = await ensureDatabases();
+  const out = [];
+  let cursor;
+  do {
+    const res = await notion().dataSources.query({
+      data_source_id: collections.ds,
+      filter: { property: "Status", select: { does_not_equal: COLLECTION_STATUS.retired } },
+      start_cursor: cursor,
+      page_size: 100,
+    });
+    for (const p of res.results) {
+      if (p.in_trash) continue;
+      const area = p.properties.Area?.select?.name;
+      out.push({
+        id: p.id.replace(/-/g, ""),
+        url: p.url,
+        name: plain(p.properties.Name),
+        area: area === AREAS.work ? "work" : "personal",
+        summary: plain(p.properties.Summary),
+        count: p.properties["Item count"]?.rollup?.number ?? null,
+        hasCover: Boolean(p.cover),
+      });
+    }
+    cursor = res.has_more ? res.next_cursor : undefined;
+  } while (cursor);
+  return out;
+}
+
+export async function createCollection({ name, area, summary }) {
+  const { collections } = await ensureDatabases();
+  const page = await notion().pages.create({
+    parent: { data_source_id: collections.ds },
+    properties: {
+      Name: { title: text(name, 200) },
+      Area: { select: { name: AREAS[area] ?? AREAS.personal } },
+      Summary: { rich_text: text(summary ?? "") },
+      Status: { select: { name: COLLECTION_STATUS.active } },
+    },
+  });
+  return { id: page.id.replace(/-/g, ""), url: page.url, name, area, summary, count: 0, hasCover: false };
+}
+
+export async function updateCollection(id, { summary, cover } = {}) {
+  const update = { page_id: id };
+  if (summary) update.properties = { Summary: { rich_text: text(summary) } };
+  if (cover) update.cover = cover;
+  if (update.properties || update.cover) await notion().pages.update(update);
+}
+
+export { plain };

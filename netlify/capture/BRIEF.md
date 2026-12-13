@@ -1,10 +1,10 @@
-# Butler: brief
+# Capture: brief
 
 ## The problem
 I come across useful things all day: an article, a product, a restaurant, a receipt, a half-formed idea. There's no easy place to put them, so they end up as hundreds of open tabs, screenshots in my camera roll and notes I never find again. Organising them myself takes effort, so it doesn't happen.
 
 ## The outcome
-I can send anything in a couple of taps, from any app, and forget about it. When I come back, it has been understood and put where it belongs, alongside related things. The structure gets more useful the more I use it. Over time it gets to know me, and uses that to file better.
+I can send anything in a couple of taps, from any app, and forget about it. When I come back, it has been understood and put where it belongs, alongside related things. The structure gets more useful the more I use it. Over time it learns my patterns, and uses them to file better.
 
 ## What it does
 
@@ -16,7 +16,7 @@ I can send anything in a couple of taps, from any app, and forget about it. When
    - who or where it was forwarded from
    - the **session** it belongs to: things sent within a few minutes of each other are grouped, because what I saved together often says why
 
-   The butler's interpretation sits alongside that record and never replaces it.
+   The interpretation sits alongside that record and never replaces it.
 
 3. **Understand.** It works out what each thing is, why I probably saved it (from my words, never guessed) and the useful details: totals, dates, places, prices, people.
 
@@ -30,7 +30,7 @@ I can send anything in a couple of taps, from any app, and forget about it. When
    - **Kept up to date:** a running summary for each collection, such as the best five restaurants saved so far.
    - **Learned from:** every correction I make.
 
-6. **Get to know me.** It quietly builds a profile of my behaviour, preferences and interests from what I save and when. See "The profile" below.
+6. **Learn my patterns.** It quietly builds a profile of my behaviour, preferences and interests from what I save and when. See "The profile" below.
 
 7. **Bring it back.**
    - **Browse** the structure in Notion.

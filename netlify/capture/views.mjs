@@ -1,0 +1,117 @@
+// Visual views in Notion: galleries with covers, a board by area, a map of places, a
+// calendar of what's coming up, and an overview on the home page. All of this is best
+// effort: if Notion refuses a view, capture and filing carry on as normal.
+import { config, KIND_LABELS } from "./config.mjs";
+import { COLLECTION_STATUS, COLLECTIONS, ensureDatabases, ITEMS, notion, STATUS, text } from "./notion.mjs";
+
+export const OVERVIEW_HEADING = "Overview";
+
+const ids = (properties, names) => names.filter((n) => properties[n]?.id).map((n) => ({ property_id: properties[n].id, visible: true }));
+
+function itemViews(p) {
+  const views = [
+    { name: "Gallery", type: "gallery", sorts: [{ property: "Sent", direction: "descending" }],
+      configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, ["Category", "Collection", "Sent"]) } },
+    { name: "By area", type: "board", sorts: [{ property: "Sent", direction: "descending" }], needs: ["Area"],
+      configuration: { type: "board", group_by: { type: "select", property_id: p.Area?.id, sort: { type: "manual" }, hide_empty_groups: false }, cover: { type: "page_cover" }, cover_size: "small", properties: ids(p, ["Category", "Collection"]) } },
+    { name: "Places", type: "map", needs: ["Place"],
+      configuration: { type: "map", map_by: p.Place?.id, height: "large", properties: ids(p, ["Category", "Summary"]) } },
+    { name: "Coming up", type: "calendar", filter: { property: "Due", date: { is_not_empty: true } },
+      configuration: { type: "calendar", date_property_id: p.Due?.id, view_range: "month", properties: ids(p, ["Category"]) } },
+    { name: "To read", type: "list", sorts: [{ property: "Sent", direction: "descending" }],
+      filter: { and: [{ property: "Category", select: { equals: KIND_LABELS.read } }, { property: "Status", select: { equals: STATUS.inbox } }] },
+      configuration: { type: "list", properties: ids(p, ["Summary", "Sent"]) } },
+    { name: "Receipts", type: "table", sorts: [{ property: "Sent", direction: "descending" }],
+      filter: { property: "Category", select: { equals: KIND_LABELS.receipt } },
+      configuration: { type: "table", properties: ids(p, ["Name", "Amount", "Currency", "Sent", "Area"]) } },
+  ];
+  return views.filter((v) => (v.needs ?? []).every((n) => p[n]));
+}
+
+const collectionGalleryConfig = (p) => ({ type: "gallery", cover: { type: "page_cover" }, cover_size: "large", cover_aspect: "cover", properties: ids(p, ["Area", "Summary", "Item count"]) });
+
+async function existingViewNames(ds) {
+  const n = notion();
+  const names = new Set();
+  let cursor;
+  do {
+    const res = await n.views.list({ data_source_id: ds, start_cursor: cursor, page_size: 100 });
+    for (const ref of res.results) {
+      const v = await n.views.retrieve({ view_id: ref.id }).catch(() => null);
+      if (v?.name) names.add(v.name);
+    }
+    cursor = res.has_more ? res.next_cursor : undefined;
+  } while (cursor);
+  return names;
+}
+
+async function addViews(target, label, views, report) {
+  let names;
+  try { names = await existingViewNames(target.ds); } catch (e) { report.push([false, `${label} views`, e.message]); return; }
+  for (const { needs, ...v } of views) {
+    if (names.has(v.name)) continue;
+    try {
+      await notion().views.create({ data_source_id: target.ds, database_id: target.database, ...v });
+      report.push([true, `${label}: ${v.name}`, null]);
+    } catch (e) {
+      report.push([false, `${label}: ${v.name}`, e.message]);
+    }
+  }
+}
+
+// Adds the views to both databases and an overview to the home page. Safe to run again:
+// views are matched by name, and the overview by its heading. Returns what happened.
+export async function ensureViews() {
+  const report = [];
+  const { items, collections } = await ensureDatabases();
+  await addViews(items, ITEMS, itemViews(items.properties), report);
+  await addViews(collections, COLLECTIONS, [
+    { name: "Gallery", type: "gallery", sorts: collections.properties["Last added"] ? [{ property: "Last added", direction: "descending" }] : undefined, configuration: collectionGalleryConfig(collections.properties) },
+  ], report);
+  await ensureOverview(items, collections, report);
+  return report;
+}
+
+async function ensureOverview(items, collections, report) {
+  const n = notion();
+  let page;
+  try { page = (await n.blocks.children.list({ block_id: config.notionPageId, page_size: 100 })).results; } catch (e) { report.push([false, "Overview", e.message]); return; }
+  const has = page.some((b) => b.type === "heading_2" && b.heading_2.rich_text.map((t) => t.plain_text ?? t.text?.content).join("") === OVERVIEW_HEADING);
+  if (has) return;
+  try {
+    await n.blocks.children.append({ block_id: config.notionPageId, children: [{ type: "heading_2", heading_2: { rich_text: text(OVERVIEW_HEADING) } }] });
+  } catch (e) { report.push([false, "Overview", e.message]); return; }
+  const here = { create_database: { parent: { type: "page_id", page_id: config.notionPageId } } };
+  const p = items.properties;
+  const linked = [
+    [items, { name: "New this week", type: "gallery", filter: { property: "Sent", date: { on_or_after: "one_week_ago" } }, sorts: [{ property: "Sent", direction: "descending" }],
+      configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, ["Category", "Collection"]) } }],
+    [collections, { name: "Collections", type: "gallery", filter: { property: "Status", select: { does_not_equal: COLLECTION_STATUS.retired } },
+      sorts: collections.properties["Last added"] ? [{ property: "Last added", direction: "descending" }] : undefined, configuration: collectionGalleryConfig(collections.properties) }],
+    [items, { name: "Coming up", type: "calendar", filter: { property: "Due", date: { is_not_empty: true } },
+      configuration: { type: "calendar", date_property_id: p.Due?.id, view_range: "week", properties: ids(p, ["Category"]) } }],
+  ];
+  for (const [target, v] of linked) {
+    try {
+      await n.views.create({ data_source_id: target.ds, ...v, ...here });
+      report.push([true, `Overview: ${v.name}`, null]);
+    } catch (e) {
+      report.push([false, `Overview: ${v.name}`, e.message]);
+    }
+  }
+}
+
+// A gallery of a collection's items, placed on the collection's own page.
+export async function collectionGallery(collectionId) {
+  const { items } = await ensureDatabases();
+  const p = items.properties;
+  await notion().views.create({
+    data_source_id: items.ds,
+    name: "Items",
+    type: "gallery",
+    filter: { property: "Collection", relation: { contains: collectionId } },
+    sorts: [{ property: "Sent", direction: "descending" }],
+    configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, ["Category", "Sent"]) },
+    create_database: { parent: { type: "page_id", page_id: collectionId } },
+  });
+}

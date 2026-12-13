@@ -1,6 +1,6 @@
 // Telegram webhook: every message to the bot arrives here.
-import { webhookSecret } from "../butler/config.mjs";
-import { handleUpdate } from "../butler/bot.mjs";
+import { webhookSecret } from "../capture/config.mjs";
+import { handleUpdate } from "../capture/bot.mjs";
 
 export default async (req, context) => {
   if (req.headers.get("x-telegram-bot-api-secret-token") !== webhookSecret()) {
@@ -17,4 +17,4 @@ export default async (req, context) => {
   return new Response("ok");
 };
 
-export const config = { path: "/api/butler/telegram", method: "POST" };
+export const config = { path: "/api/capture/telegram", method: "POST" };

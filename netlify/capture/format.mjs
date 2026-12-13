@@ -1,5 +1,5 @@
 // How filed entries read back in Telegram.
-import { KIND_LABELS } from "./config.mjs";
+import { AREAS, KIND_LABELS } from "./config.mjs";
 import { esc } from "./telegram.mjs";
 
 export function money(amount, currency) {
@@ -16,8 +16,10 @@ export function niceDate(iso) {
   return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 }
 
-export function filedMessage(f) {
-  const lines = [`Filed under <b>${esc(KIND_LABELS[f.kind] ?? "Notes")}</b>`, "", `<b>${esc(f.title)}</b>`];
+export function filedMessage(f, collection = null) {
+  const head = [`Filed under <b>${esc(KIND_LABELS[f.kind] ?? "Notes")}</b>`, esc(AREAS[f.area] ?? AREAS.personal)];
+  if (collection) head.push(`${collection.url ? `<a href="${esc(collection.url)}">${esc(collection.name)}</a>` : esc(collection.name)}${collection.created ? " (new collection)" : ""}`);
+  const lines = [head.join(" · "), "", `<b>${esc(f.title)}</b>`];
   if (f.summary) lines.push(esc(f.summary));
   const bits = [];
   if (f.receipt?.total != null) bits.push(`${money(f.receipt.total, f.receipt.currency)}${f.receipt.merchant ? ` at ${esc(f.receipt.merchant)}` : ""}`);
@@ -29,7 +31,7 @@ export function filedMessage(f) {
   if (bits.length) lines.push(bits.join(" · "));
   if (f.keyText) lines.push(`<code>${esc(f.keyText.slice(0, 300))}</code>`);
   if (f.tags?.length) lines.push(f.tags.map((t) => `#${esc(t.replace(/[^\p{L}\p{N}_]/gu, "_"))}`).join(" "));
-  lines.push("", "<i>Reply to this message to add a note.</i>");
+  lines.push("", "<i>Reply to add a note.</i>");
   return lines.join("\n");
 }
 

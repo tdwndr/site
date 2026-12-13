@@ -1,0 +1,194 @@
+// Saves what was shared into Notion straight away, then files it with Claude: what it
+// is, which part of life it belongs to, and which collection it goes in.
+import { fileItem as realFileItem } from "./ai.mjs";
+import { coordsFromUrl, extractUrls, fetchLink as realFetchLink } from "./link.mjs";
+import {
+  createCollection, createEntry, fileEntry, linkSession, listCollections, markFailed, readEntry,
+  sessionFor, sessionItems, setCollection, unfinished, unsortedItems, updateCollection, upload, uploadBlock,
+} from "./notion.mjs";
+import { collectionGallery as realCollectionGallery } from "./views.mjs";
+import { sessionLabel } from "./config.mjs";
+
+let deps = {
+  fileItem: realFileItem,
+  fetchLink: realFetchLink,
+  collectionGallery: realCollectionGallery,
+  download: async (src) => new Uint8Array(await (await fetch(src, { signal: AbortSignal.timeout(15000) })).arrayBuffer()),
+};
+export function setFilingDepsForTests(d) { deps = { ...deps, ...d }; }
+
+// A message that is mostly links (every tab in a Safari tab group, say) becomes one
+// entry per link. A link with a sentence around it stays as one entry.
+export function splitShare(text = "") {
+  const urls = [...new Set(extractUrls(text))];
+  if (urls.length <= 1) return [{ text: text.trim(), url: urls[0] ?? null }];
+  let rest = text;
+  for (const u of urls) rest = rest.split(u).join(" ");
+  rest = rest.replace(/\s+/g, " ").trim();
+  if (rest.length > 60) return [{ text: text.trim(), url: urls[0] }];
+  return urls.map((u) => ({ text: rest, url: u }));
+}
+
+const working = (text, url, file) => (url ? url : text ? text.slice(0, 80) : file ? (file.mime.startsWith("image/") ? "Photo" : file.name || "File") : "Untitled");
+const best = (p, what) => p.catch((e) => { console.warn(`${what} failed:`, e.message); return null; });
+
+// Saves a message. Returns the Notion entries created, each with what's needed to file
+// it. `sentAt` is when it was sent; `from` says who it was forwarded from.
+export async function save({ text = "", file = null, location = null, from = null, sentAt = new Date() }) {
+  let place = null;
+  if (location) {
+    text = [text, location.name, location.address, `Location: ${location.lat}, ${location.lng}`].filter(Boolean).join("\n");
+    place = { lat: location.lat, lon: location.lng, ...(location.name ? { name: location.name } : {}), ...(location.address ? { address: location.address } : {}) };
+  }
+  const parts = file ? [{ text: text.trim(), url: extractUrls(text)[0] ?? null }] : splitShare(text);
+  if (!parts[0].text && !parts[0].url && !file) throw new Error("There was nothing to save.");
+  let fileBlock = null;
+  if (file) {
+    // Notion limits uploads (5 MB a file on free workspaces). Keep the entry either way.
+    fileBlock = await uploadBlock(file).catch((e) => {
+      console.warn("Upload to Notion failed", e.message);
+      return { type: "callout", callout: { rich_text: [{ type: "text", text: { content: `The ${file.mime.startsWith("image/") ? "image" : "file"} couldn’t be stored in Notion (${String(e.message).slice(0, 200)}). It’s still in the Telegram chat.` } }] } };
+    });
+  }
+  const session = await sessionFor(sentAt).catch((e) => { console.warn("Session lookup failed", e.message); return sessionLabel(sentAt); });
+  const entries = [];
+  // A few at a time: Notion allows about three requests a second.
+  for (let i = 0; i < parts.length; i += 3) {
+    entries.push(...(await Promise.all(parts.slice(i, i + 3).map(async (p) => {
+      const page = await createEntry({ title: working(p.text, p.url, file), text: p.text, url: p.url, fileBlock, from, sentAt, session });
+      return { ...page, session, place, input: { text: p.text || null, url: p.url, forwardedFrom: from, sent: sessionLabel(sentAt) }, file };
+    }))));
+  }
+  return entries;
+}
+
+// Cross-links the new entries with what else was sent in the same session, and returns
+// those earlier items so filing can use them as context.
+export async function connectSession(entries) {
+  if (!entries.length) return [];
+  const earlier = await best(sessionItems(entries[0].session, { exclude: entries.map((e) => e.id) }), "Session lookup") ?? [];
+  if (earlier.length || entries.length > 1) await best(linkSession(entries.map((e) => e.id), earlier), "Session links");
+  return earlier;
+}
+
+// Collections are created one at a time, so two items filed at once can't both make
+// "Lisbon trip".
+let collectionLock = Promise.resolve();
+const exclusive = (fn) => {
+  const run = collectionLock.then(fn, fn);
+  collectionLock = run.catch(() => {});
+  return run;
+};
+const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+// The cover for an item: the link's preview image, or the photo itself.
+async function coverFor(page, file) {
+  if (page?.image && /^https:\/\//.test(page.image)) return { type: "external", external: { url: page.image } };
+  if (file && file.mime.startsWith("image/") && file.bytes.length <= 5_000_000) {
+    const id = await best(upload({ ...file, name: file.name || "cover.jpg" }), "Cover upload");
+    if (id) return { type: "file_upload", file_upload: { id } };
+  }
+  return null;
+}
+
+// Puts the item into the collection Claude chose, making it if it's new.
+async function placeInCollection(entry, filed, collections, { page, file, cover }) {
+  const c = filed.collection;
+  if (!c || c.choice === "none") return null;
+  return exclusive(async () => {
+    let target = null;
+    let created = false;
+    if (c.choice === "existing") target = collections.find((x) => x.id === c.id?.replace(/-/g, "")) ?? null;
+    if (!target && c.name) {
+      const fresh = await listCollections();
+      target = fresh.find((x) => sameName(x.name, c.name)) ?? null;
+      if (!target && c.choice === "new") {
+        target = await createCollection({ name: c.name.trim().slice(0, 80), area: filed.area, summary: c.summary });
+        created = true;
+        await best(deps.collectionGallery(target.id), "Collection gallery");
+      }
+    }
+    if (!target) return null;
+    await setCollection(entry.id, target.id);
+    if (created) {
+      for (const id of (filed.alsoBelong ?? []).slice(0, 20)) await best(setCollection(id, target.id), "Regrouping");
+    }
+    // A collection takes its cover from its first item with a picture. An uploaded
+    // photo can only be attached once, so the collection gets its own copy.
+    let collectionCover = null;
+    if (!target.hasCover && cover) {
+      collectionCover = cover.type === "external" ? cover : await coverFor(page, file);
+    }
+    await best(updateCollection(target.id, { summary: !created ? c.summary : null, cover: collectionCover }), "Collection update");
+    return { ...target, created };
+  });
+}
+
+// Reads the link or file, asks Claude, and writes the result to Notion.
+export async function file(entry, { session = [] } = {}) {
+  try {
+    let page = null;
+    let fileData = entry.file;
+    if (entry.input.url) {
+      page = await deps.fetchLink(entry.input.url);
+      if (page.binary && !fileData) { fileData = { ...page.binary, name: entry.input.url }; page = { url: page.url }; }
+    }
+    const [collections, unsorted] = await Promise.all([
+      best(listCollections(), "Listing collections").then((x) => x ?? []),
+      best(unsortedItems({ exclude: [entry.id] }), "Listing unsorted items").then((x) => x ?? []),
+    ]);
+    const filed = await deps.fileItem({
+      item: { source: "telegram", input: entry.input, notes: [] },
+      page, file: fileData,
+      context: { session, collections, unsorted },
+    });
+    const place = entry.place ?? coordsFromUrl(entry.input.url ?? "") ?? (page?.url ? coordsFromUrl(page.url) : null);
+    const cover = await coverFor(page, fileData);
+    await fileEntry(entry.id, filed, {
+      link: page?.url && page.url !== entry.input.url ? page.url : null,
+      cover,
+      place: place ? { name: filed.place?.name ?? place.name ?? null, address: filed.place?.address ?? place.address ?? null, lat: place.lat, lon: place.lon } : null,
+    });
+    const collection = await best(placeInCollection(entry, filed, collections, { page, file: fileData, cover }), "Collection");
+    return { ok: true, filed, collection };
+  } catch (e) {
+    console.error(`Filing ${entry.id} failed:`, e);
+    const reason = e?.status ? `the filing service answered ${e.status}` : (e?.message || "something went wrong");
+    await markFailed(entry.id, reason).catch(() => {});
+    return { ok: false, reason };
+  }
+}
+
+// Files several entries, stopping before the function's time limit. Anything left is
+// picked up by the sweep.
+export async function fileAll(entries, { budgetMs = 22_000, concurrency = 3, session = [] } = {}) {
+  const started = Date.now();
+  const queue = [...entries];
+  const results = new Map();
+  const run = async () => {
+    while (queue.length && Date.now() - started < budgetMs) {
+      const e = queue.shift();
+      results.set(e.id, await file(e, { session }));
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, run));
+  return results;
+}
+
+// For the sweep: rebuilds an entry from Notion and files it.
+export async function fileLeftovers({ budgetMs = 22_000 } = {}) {
+  const started = Date.now();
+  let done = 0;
+  for (const { id, createdTime } of await unfinished()) {
+    if (Date.now() - started > budgetMs) break;
+    if (Date.now() - new Date(createdTime) > 864e5) { await markFailed(id, "it waited more than a day"); continue; }
+    const saved = await readEntry(id);
+    let f = null;
+    if (saved.file) f = { bytes: await deps.download(saved.file.src), mime: saved.file.mime, name: saved.file.name };
+    const session = saved.session ? await best(sessionItems(saved.session, { exclude: [id] }), "Session lookup") ?? [] : [];
+    const loc = saved.text?.match(/Location: (-?\d+(?:\.\d+)?), (-?\d+(?:\.\d+)?)/);
+    await file({ id, session: saved.session, place: loc ? { lat: Number(loc[1]), lon: Number(loc[2]) } : null, input: { text: saved.text, url: saved.url, forwardedFrom: saved.from }, file: f }, { session });
+    done++;
+  }
+  return done;
+}

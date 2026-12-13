@@ -1,0 +1,157 @@
+# Capture
+
+Share anything to a Telegram bot and find it filed in Notion. Links, screenshots, photos, receipts, PDFs, voice notes, locations and notes to self all work.
+
+Each item is saved to Notion straight away, with a record of when and how it was sent. Then Claude reads it and:
+- works out what it is
+- gives it a clear title and a short summary
+- picks out the useful details (totals, dates, places, prices)
+- labels it personal or work
+- puts it in a collection when it belongs to a lasting theme, such as a trip or a project
+
+The brief is in [BRIEF.md](BRIEF.md).
+
+```
+Any app → Share → Telegram bot → Netlify function → Notion: Items, Collections
+                                        │
+                                        └─ Claude reads the link, image or PDF and files it
+```
+
+## What you get in Notion
+
+Set-up creates two databases inside a page you choose, plus an overview on that page.
+
+### Items
+
+Everything you send.
+
+| Property | What's in it |
+|---|---|
+| Name | A clear title: the article, product, place or merchant |
+| Status | Filing → Inbox → Done (or “Couldn’t file”) |
+| Category | Read later, Watch, Listen, Buy, Receipts, Places, Recipes, Events, To-do, Ideas, Reference, Notes |
+| Area | Personal or Work |
+| Collection | The collection it belongs to, if any |
+| Summary | One or two sentences |
+| Why | Your reason, taken from your own words (“for Sam”). Never guessed. |
+| Tags | A few tags to help find it |
+| Link | The link you shared |
+| Due | When you asked to be reminded, or the event date |
+| Amount, Currency | Receipt totals and product prices |
+| Sent | When you sent it, to the minute |
+| Message | Your message or caption, exactly as you sent it |
+| From | For forwarded messages: who sent it first, and when |
+| Session | Things sent within 10 minutes of each other share a session, such as “Sun 13 Dec 2026, 14:05” |
+| Place | A pin on the map. Set only when the coordinates are known (see below). |
+
+Inside each item:
+- the photo or file you shared
+- your original message
+- any details such as an address or booking reference
+- links to whatever else you sent in the same session
+
+Items get a cover: the link's preview image, or the photo you sent. That's what the galleries show.
+
+### Collections
+
+Collections are themes that last, such as “Lisbon trip”, “Kitchen renovation” or “Gifts for Sam”.
+- A collection starts when your words point to one (“for the Lisbon trip”) or when a second item shares a theme. When it starts, earlier unsorted items that fit are moved in.
+- Each collection has an area, a running summary, an item count and the date something was last added.
+- It takes its cover from its first item with a picture.
+- Its page shows a gallery of its items.
+
+Single passing items stay out of collections. Most things won't be in one, and that's fine.
+
+### Views
+
+Set-up adds these views. If Notion refuses one, set-up says so and everything else still works. You can add a missing view by hand.
+
+| Where | View | Shows |
+|---|---|---|
+| Items | Gallery | Everything, newest first, as cards with covers |
+| Items | By area | A board with Personal and Work columns |
+| Items | Places | A map of everything with a place |
+| Items | Coming up | A calendar of due dates |
+| Items | To read | Unread “Read later” items |
+| Items | Receipts | A table of receipts with amounts |
+| Collections | Gallery | Collections as large cards, most recently added to first |
+| Your page | Overview | New this week, Collections, and Coming up |
+
+The Overview is found by its heading. To rebuild it, delete the “Overview” heading and its views, then run set-up again.
+
+### Places on the map
+
+A map pin needs exact coordinates. Claude never guesses them. An item gets a pin when you:
+- share a location or venue from Telegram's attachment menu, or
+- share a Google Maps or Apple Maps link that contains coordinates
+
+A link from a Maps app's share button often has the coordinates in it.
+
+## Set-up (about 15 minutes)
+
+1. **Notion integration.** Go to notion.so/profile/integrations and choose **New integration**. Pick your workspace, keep the type as Internal, and save. Copy the **Internal Integration Secret**.
+2. **Notion page.** Create a page to hold everything (for example, “Inbox”). In its ••• menu, choose **Connections** and add your integration. Copy the page's link.
+3. **Telegram bot.** In Telegram, message @BotFather, send `/newbot` and follow the steps. Copy the token.
+4. **Netlify environment variables.** Add these under Site configuration → Environment variables:
+
+   | Variable | Value |
+   |---|---|
+   | `ANTHROPIC_API_KEY` | An API key from console.anthropic.com |
+   | `NOTION_TOKEN` | The integration secret from step 1 |
+   | `NOTION_PAGE_ID` | The page link from step 2 (the whole link is fine) |
+   | `TELEGRAM_BOT_TOKEN` | The token from step 3 |
+   | `CAPTURE_SECRET` | A long random string. Run `openssl rand -hex 32` to make one. |
+   | `CAPTURE_MODEL` | Optional. Defaults to `claude-opus-5-5`. `claude-haiku-5-5` costs about 40× less per item. |
+   | `CAPTURE_TIMEZONE` | Optional. Defaults to `Europe/London`. Used for Sent times, session labels and words like “Friday”. |
+
+5. **Deploy.** Then open `https://<your site>/api/capture/setup?key=<CAPTURE_SECRET>`. It checks each setting, creates both databases and their views, and connects the bot. You can run it again at any time; it won't duplicate anything.
+6. **Claim the bot.** Send it any message. It replies with your Telegram ID. Add that as `TELEGRAM_OWNER_ID`, then redeploy. From then on the bot only answers you.
+7. **Make sharing one tap.** Pin the bot's chat in Telegram. On iPhone, recent Telegram chats appear at the top of the share sheet.
+
+## Using it
+
+- **Share anything** to the bot. Add a caption to say why, for example “for Sam”, “for the Lisbon trip” or “remind me Friday”.
+- **Close lots of tabs at once.** In Safari's tab overview, long-press a tab group and choose **Copy Links**, then paste the list into the bot. Each link becomes its own item, all in one session.
+- **Check the reply.** The bot shows what was filed, the area and the collection. It also has **Mark done**, **Delete** and **Open in Notion** buttons. Deleted items go to Notion's trash.
+- **Add a note.** Reply to a filed message to add a note to that item.
+- **Browse** in Notion. Start from the Overview, or open a collection.
+
+## How it works
+
+| File | What it does |
+|---|---|
+| `netlify/functions/capture-telegram.mjs` | Telegram webhook. Answers straight away and files in the background. |
+| `netlify/functions/capture-sweep.mjs` | Runs every 5 minutes. Files anything left in “Filing”, such as the end of a long list of links, or items from a moment when Claude was unavailable. |
+| `netlify/functions/capture-setup.mjs` | The set-up page |
+| `netlify/capture/notion.mjs` | Creates the databases, and reads and writes items, sessions and collections |
+| `netlify/capture/views.mjs` | Creates the galleries, board, map, calendar and overview |
+| `netlify/capture/filing.mjs` | Saves, then files: covers, places, collections |
+| `netlify/capture/ai.mjs` | Asks Claude to file an item (structured output). Claude also sees the item's session, the existing collections and recent unsorted items. |
+| `netlify/capture/link.mjs` | Reads web pages (title, description, preview image, main text, recipe and product data) and maps links |
+
+Reliability:
+- Each item is saved to Notion before Claude sees it, so nothing is lost if a step fails.
+- Covers, collection pages, session links and views are best effort. If one fails, filing still completes.
+- Files go into Notion through its upload API. If Notion won't take a file (free workspaces allow up to 5 MB), the item is still saved and filed, with a note saying the file stayed in Telegram.
+
+## Costs
+
+- **Notion:** the free plan works.
+- **Telegram:** free.
+- **Netlify:** personal volumes should fit within the included allowance, but check your plan.
+- **Claude:** billed per item. With Opus 5.5 at low effort, a typical link or screenshot should cost around 2 to 4p. Long PDFs cost more.
+
+## Privacy
+
+- Only your Telegram account can use the bot, and the webhook checks a secret that only Telegram knows.
+- The set-up page needs your `CAPTURE_SECRET`.
+- Shared pages and files are sent to Anthropic's API to be filed, and stored in your Notion workspace.
+
+## Developing
+
+```
+npm install
+npm test   # an in-memory Notion and Telegram, and canned filing: no accounts needed
+```
+
+Telegram needs a public https address for its webhook, so test the bot on a Netlify deploy preview or the live site. Run the set-up page on whichever address you're testing: the bot follows the last one you ran it on.

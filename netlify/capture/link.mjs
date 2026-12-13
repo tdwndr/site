@@ -134,3 +134,26 @@ export async function fetchLink(url, { fetchImpl = fetch, timeoutMs = 8000 } = {
     return { url, error: e.name === "TimeoutError" ? "The page took too long to load" : "Couldn't load the page" };
   }
 }
+
+// Coordinates from a Google or Apple Maps link, so a place can go on the map. Only
+// coordinates written in the link itself count: they're never guessed.
+export function coordsFromUrl(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  const google = /(^|\.)google\.[a-z.]+$/.test(u.hostname) && (u.hostname.startsWith("maps.") || u.pathname.startsWith("/maps"));
+  if (!google && u.hostname !== "maps.apple.com") return null;
+  const s = decodeURIComponent(u.pathname + u.search);
+  const pair = (lat, lon) => {
+    const a = Number(lat), b = Number(lon);
+    return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a) <= 90 && Math.abs(b) <= 180 && !(a === 0 && b === 0) ? { lat: a, lon: b } : null;
+  };
+  const num = "(-?\\d{1,3}\\.\\d+)";
+  let m;
+  if ((m = s.match(new RegExp(`!3d${num}!4d${num}`)))) return pair(m[1], m[2]);
+  if ((m = s.match(new RegExp(`@${num},${num}`)))) return pair(m[1], m[2]);
+  for (const key of ["ll", "q", "query", "sll", "daddr", "center"]) {
+    const v = u.searchParams.get(key);
+    if (v && (m = v.match(new RegExp(`^\\s*${num}\\s*,\\s*${num}\\s*$`)))) return pair(m[1], m[2]);
+  }
+  return null;
+}

@@ -1,21 +1,25 @@
-// Handles everything the owner sends the Telegram bot.
+// Handles every message sent to the Telegram bot.
 import { config } from "./config.mjs";
 import { addNote, databaseUrl, setStatus, STATUS, trash } from "./notion.mjs";
 import { downloadFile, esc, send, tg } from "./telegram.mjs";
 import { entryButtons, entryFromMessage, filedMessage } from "./format.mjs";
-import { fileAll, save } from "./filing.mjs";
+import { connectSession, fileAll, save } from "./filing.mjs";
 
-const HELP = `Send me anything and I’ll file it in Notion: links, screenshots, photos, receipts, PDFs, voice notes, locations or a quick note to self. Add a caption to say why you saved it.
+const HELP = `Anything sent here is filed in Notion: links, screenshots, photos, receipts, PDFs, voice notes, locations or a quick note. A caption saying why helps.
 
-Paste a list of links (say, every tab in a Safari tab group) and I’ll file each one separately.
+A list of links (every tab in a Safari tab group, say) is filed as separate items.
 
-Reply to any of my messages to add a note to that entry.`;
+Reply to a filed message to add a note to it.`;
 
-function forwardedName(m) {
+// Who a forwarded message came from, and when they first sent it.
+function forwardedFrom(m) {
   const o = m.forward_origin;
   if (!o) return null;
-  return o.sender_user ? [o.sender_user.first_name, o.sender_user.last_name].filter(Boolean).join(" ")
+  const who = o.sender_user ? [o.sender_user.first_name, o.sender_user.last_name].filter(Boolean).join(" ")
     : o.sender_user_name ?? o.chat?.title ?? o.sender_chat?.title ?? "someone";
+  if (!o.date) return who;
+  const when = new Date(o.date * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: config.timezone });
+  return `${who}, ${when}`;
 }
 
 // URLs hidden behind link text don't appear in the plain text.
@@ -42,7 +46,7 @@ async function onButton(q) {
   const done = action === "d";
   await setStatus(id, done ? STATUS.done : STATUS.inbox);
   if (entry.url) await tg("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: entryButtons(entry, { done }) }).catch(() => {});
-  return answer(done ? "Marked done" : "Back in your inbox");
+  return answer(done ? "Marked done" : "Back in the inbox");
 }
 
 // Saves and files a message. `later` receives the filing work, so the webhook can
@@ -58,23 +62,23 @@ export async function handleUpdate(update, later = (p) => p) {
   const fromId = String(m.from?.id ?? "");
 
   if (!config.ownerId) {
-    await send(chatId, `Hello. I’m nearly set up. Your Telegram ID is <code>${esc(fromId)}</code>: add it to Netlify as <code>TELEGRAM_OWNER_ID</code>, redeploy, then send /start.`);
+    await send(chatId, `Not set up yet. Your Telegram ID is <code>${esc(fromId)}</code>: add it to Netlify as <code>TELEGRAM_OWNER_ID</code>, redeploy, then send /start.`);
     return;
   }
-  if (fromId !== String(config.ownerId)) { await send(chatId, "Sorry, I’m a private butler."); return; }
+  if (fromId !== String(config.ownerId)) { await send(chatId, "This bot is private."); return; }
 
   if (m.text?.startsWith("/")) {
     const link = await databaseUrl().catch(() => null);
-    await send(chatId, esc(HELP) + (link ? `\n\n<a href="${esc(link)}">Open your Butler database in Notion</a>` : ""));
+    await send(chatId, esc(HELP) + (link ? `\n\n<a href="${esc(link)}">Open Items in Notion</a>` : ""));
     return;
   }
 
-  // A reply to one of the butler's messages adds a note to that entry.
+  // A reply to a filed message adds a note to that item.
   if (m.reply_to_message && m.text) {
     const entry = entryFromMessage(m.reply_to_message);
     if (entry) {
       await addNote(entry.id, m.text);
-      await send(chatId, "Added your note.", { reply_parameters: { message_id: m.message_id } });
+      await send(chatId, "Note added.", { reply_parameters: { message_id: m.message_id } });
       return;
     }
   }
@@ -84,9 +88,9 @@ export async function handleUpdate(update, later = (p) => p) {
     ? { name: m.venue.title, address: m.venue.address, lat: m.venue.location.latitude, lng: m.venue.location.longitude }
     : m.location ? { lat: m.location.latitude, lng: m.location.longitude } : null;
   const text = [m.text ?? m.caption ?? "", ...hiddenUrls(m)].filter(Boolean).join("\n");
-  if (!text && !f && !location) { await send(chatId, "I can’t keep that kind of message yet. Try a link, a photo, a file or some text."); return; }
+  if (!text && !f && !location) { await send(chatId, "This kind of message can’t be kept yet. Try a link, a photo, a file or some text."); return; }
 
-  const ack = await send(chatId, "Got it. Filing…", { reply_parameters: { message_id: m.message_id } });
+  const ack = await send(chatId, "Saved. Filing…", { reply_parameters: { message_id: m.message_id } });
   const edit = (body) => tg("editMessageText", { chat_id: chatId, message_id: ack.message_id, parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...body }).catch((e) => console.warn("Edit failed", e.message));
 
   await later((async () => {
@@ -94,10 +98,10 @@ export async function handleUpdate(update, later = (p) => p) {
     try {
       let file = null;
       if (f) {
-        if (f.size && f.size > 20_000_000) throw new Error("Telegram only lets me fetch files up to 20 MB.");
+        if (f.size && f.size > 20_000_000) throw new Error("Telegram only allows files up to 20 MB to be fetched.");
         file = { bytes: await downloadFile(f.id), mime: f.mime, name: f.name };
       }
-      entries = await save({ text, file, location, forwardedFrom: forwardedName(m) });
+      entries = await save({ text, file, location, from: forwardedFrom(m), sentAt: new Date((m.date ?? Date.now() / 1000) * 1000) });
     } catch (e) {
       console.error("Saving failed", e);
       await edit({ text: `Couldn’t save that to Notion. ${esc(e.message)} Try sending it again.` });
@@ -107,12 +111,13 @@ export async function handleUpdate(update, later = (p) => p) {
     if (entries.length > 1) {
       const link = await databaseUrl().catch(() => null);
       await edit({ text: `Saved ${entries.length} links to Notion. Filing them now.`, ...(link ? { reply_markup: { inline_keyboard: [[{ text: "Open in Notion", url: link }]] } } : {}) });
-      await fileAll(entries);
+      await fileAll(entries, { session: await connectSession(entries) });
       return;
     }
     const [entry] = entries;
-    const [result] = (await fileAll(entries)).values();
-    if (result?.ok) await edit({ text: filedMessage(result.filed), reply_markup: entryButtons(entry) });
-    else await edit({ text: result ? `Saved to Notion, but I couldn’t file it: ${esc(result.reason)}.` : "Saved to Notion. Filing is taking a while; it’ll be done within a few minutes.", reply_markup: entryButtons(entry) });
+    const session = await connectSession(entries);
+    const [result] = (await fileAll(entries, { session })).values();
+    if (result?.ok) await edit({ text: filedMessage(result.filed, result.collection), reply_markup: entryButtons(entry) });
+    else await edit({ text: result ? `Saved to Notion, but couldn’t file it: ${esc(result.reason)}.` : "Saved to Notion. Filing is taking a while; it’ll be done within a few minutes.", reply_markup: entryButtons(entry) });
   })());
 }
