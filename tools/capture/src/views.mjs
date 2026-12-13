@@ -29,6 +29,12 @@ function itemViews(p) {
     // Everything, on the day it was saved.
     { name: "Saved", type: "calendar",
       configuration: { type: "calendar", date_property_id: p.Sent?.id, view_range: "month", properties: ids(p, ["Category", "Source"]) } },
+    { name: "To do", type: "list", needs: ["Next step"], sorts: [{ property: "Due", direction: "ascending" }],
+      filter: { and: [{ property: "Next step", rich_text: { is_not_empty: true } }, { property: "Status", select: { does_not_equal: STATUS.done } }] },
+      configuration: { type: "list", properties: ids(p, ["Next step", "Due"]) } },
+    { name: "On offer", type: "gallery", needs: ["Offer"], sorts: [{ property: "Due", direction: "ascending" }],
+      filter: { and: [{ property: "Offer", rich_text: { is_not_empty: true } }, { property: "Status", select: { does_not_equal: STATUS.done } }] },
+      configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, ["Offer", "Due", "Source"]) } },
     { name: "To read", type: "list", sorts: [{ property: "Sent", direction: "descending" }],
       filter: { and: [{ property: "Category", select: { equals: KIND_LABELS.read } }, { property: "Status", select: { equals: STATUS.inbox } }] },
       configuration: { type: "list", properties: ids(p, ["Summary", "Sent"]) } },

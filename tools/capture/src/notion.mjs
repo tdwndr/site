@@ -37,6 +37,10 @@ export const ITEM_PROPERTIES = {
   Tags: { multi_select: { options: [] } },
   Link: { url: {} },
   Due: { date: {} },
+  Offer: { rich_text: {} },
+  "Next step": { rich_text: {} },
+  // When an item was last mentioned in a Telegram nudge, so each is mentioned sparingly.
+  Reminded: { date: {} },
   Amount: { number: { format: "number_with_commas" } },
   Currency: { select: { options: [] } },
   Sent: { date: {} },
@@ -341,6 +345,7 @@ export async function fileEntry(pageId, f, { link = null, cover = null, place = 
   const { items } = await ensureDatabases();
   const amount = f.receipt?.total ?? f.product?.price ?? null;
   const currency = f.receipt?.currency ?? f.product?.currency ?? null;
+  const due = [f.due, f.offer?.ends].find((d) => /^\d{4}-\d{2}-\d{2}$/.test(d ?? "")) ?? null;
   const properties = {
     Name: { title: text(f.title, 200) },
     Status: { select: { name: STATUS.inbox } },
@@ -350,7 +355,10 @@ export async function fileEntry(pageId, f, { link = null, cover = null, place = 
     Why: { rich_text: f.why ? text(f.why) : [] },
     ...(items.properties["Why (guess)"] ? { "Why (guess)": { rich_text: f.guess && !f.why ? text(f.guess) : [] } } : {}),
     Tags: { multi_select: [...new Set((f.tags ?? []).map((t) => t.toLowerCase().replace(/,/g, " ").trim()).filter(Boolean))].slice(0, 6).map((name) => ({ name })) },
-    Due: { date: /^\d{4}-\d{2}-\d{2}$/.test(f.due ?? "") ? { start: f.due } : null },
+    // An offer's end date goes on the calendar too, so it isn't missed.
+    Due: { date: due ? { start: due } : null },
+    ...(items.properties.Offer ? { Offer: { rich_text: f.offer?.summary ? text(f.offer.summary) : [] } } : {}),
+    ...(items.properties["Next step"] ? { "Next step": { rich_text: f.nextStep ? text(f.nextStep) : [] } } : {}),
     Amount: { number: typeof amount === "number" ? amount : null },
     Currency: { select: currency ? { name: currency.toUpperCase().slice(0, 10) } : null },
     ...(link ? { Link: { url: link } } : {}),
@@ -358,8 +366,11 @@ export async function fileEntry(pageId, f, { link = null, cover = null, place = 
     ...(place && items.properties.Place ? { Place: { place: place } } : {}),
   };
   await n.pages.update({ page_id: pageId, properties, ...(cover ? { cover } : {}) });
+  // Refiling an item doesn't repeat details it already shows.
+  const shown = new Set((await n.blocks.children.list({ block_id: pageId, page_size: 100 })).results.map((b) => plain({ rich_text: b[b.type]?.rich_text })));
   const children = [];
-  const lines = facts(f);
+  const lines = facts(f).filter((l) => !shown.has(l));
+  if (f.keyText && shown.has(f.keyText.slice(0, 2000))) f = { ...f, keyText: null };
   if (lines.length) children.push(...lines.map((l) => ({ type: "bulleted_list_item", bulleted_list_item: { rich_text: text(l) } })));
   if (f.keyText) children.push({ type: "code", code: { language: "plain text", rich_text: text(f.keyText) } });
   if (children.length) await n.blocks.children.append({ block_id: pageId, children });
@@ -566,3 +577,49 @@ export async function logRun(heading, lines) {
     ],
   });
 }
+
+// ---------- for nudges and the weekly message ----------
+
+const summaryOf = (p) => ({
+  id: p.id.replace(/-/g, ""),
+  url: p.url,
+  title: plain(p.properties.Name),
+  category: p.properties.Category?.select?.name ?? null,
+  status: p.properties.Status?.select?.name ?? null,
+  offer: plain(p.properties.Offer) || null,
+  nextStep: plain(p.properties["Next step"]) || null,
+  due: p.properties.Due?.date?.start?.slice(0, 10) ?? null,
+  reminded: p.properties.Reminded?.date?.start?.slice(0, 10) ?? null,
+  created: p.created_time,
+});
+
+// Open items with an offer, a next step or a date: the things worth acting on.
+export async function actionableItems() {
+  const { items } = await ensureDatabases();
+  const p = items.properties;
+  const any = [["Offer", { rich_text: { is_not_empty: true } }], ["Next step", { rich_text: { is_not_empty: true } }], ["Due", { date: { is_not_empty: true } }]]
+    .filter(([name]) => p[name]).map(([property, f]) => ({ property, ...f }));
+  if (!any.length) return [];
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { and: [{ property: "Status", select: { does_not_equal: STATUS.done } }, { or: any }] },
+    page_size: 100,
+  });
+  return res.results.filter((x) => !x.in_trash).map(summaryOf);
+}
+
+// Items and collections added since a time.
+export async function addedSince(iso) {
+  const { items, collections } = await ensureDatabases();
+  const since = { timestamp: "created_time", created_time: { on_or_after: iso } };
+  const [i, c] = await Promise.all([
+    notion().dataSources.query({ data_source_id: items.ds, filter: since, page_size: 100 }),
+    notion().dataSources.query({ data_source_id: collections.ds, filter: since, page_size: 100 }),
+  ]);
+  return {
+    items: i.results.filter((x) => !x.in_trash).map(summaryOf),
+    collections: c.results.filter((x) => !x.in_trash).map((x) => ({ id: x.id.replace(/-/g, ""), url: x.url, name: plain(x.properties.Name) })),
+  };
+}
+
+export const markReminded = (pageId, isoDate) => notion().pages.update({ page_id: pageId, properties: { Reminded: { date: { start: isoDate } } } });

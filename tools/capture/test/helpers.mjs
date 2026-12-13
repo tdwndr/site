@@ -19,7 +19,7 @@ function matches(page, f) {
   if (!f) return true;
   if (f.and) return f.and.every((x) => matches(page, x));
   if (f.or) return f.or.some((x) => matches(page, x));
-  if (f.timestamp === "created_time") return !f.created_time.before || page.created_time < f.created_time.before;
+  if (f.timestamp === "created_time") return (!f.created_time.before || page.created_time < f.created_time.before) && (!f.created_time.on_or_after || page.created_time >= f.created_time.on_or_after);
   const v = page.properties[f.property];
   if (f.select) {
     const name = v?.select?.name ?? null;
@@ -31,6 +31,13 @@ function matches(page, f) {
     if ("equals" in f.rich_text) return s === f.rich_text.equals;
     if ("starts_with" in f.rich_text) return s.startsWith(f.rich_text.starts_with);
     if (f.rich_text.is_not_empty) return s !== "";
+    if (f.rich_text.is_empty) return s === "";
+  }
+  if (f.date) {
+    const d = v?.date?.start ?? null;
+    if (f.date.is_not_empty) return Boolean(d);
+    if (f.date.is_empty) return !d;
+    if ("on_or_before" in f.date) return Boolean(d) && d.slice(0, 10) <= f.date.on_or_before;
   }
   if (f.url) {
     if (f.url.is_not_empty) return Boolean(v?.url);
@@ -211,6 +218,7 @@ export const fakeFiling = (overrides = {}) => async ({ item, page, file, context
     guess: text.includes("for Sam") ? null : "Possibly something to come back to",
     tags: ["Testing", "testing"],
     due: null,
+    offer: null, nextStep: null,
     receipt: file ? { merchant: "Pret", total: 4.5, currency: "GBP", date: "2026-12-12", category: "food" } : null,
     place: null, event: null, product: null, keyText: null,
     ...overrides,

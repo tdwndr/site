@@ -55,6 +55,9 @@ Everything you send.
 | Message | Your message or caption, exactly as you sent it |
 | Comment | What you wrote when sharing it, if Telegram sent that as a separate message (see below) |
 | From | For forwarded messages: who sent it first, and when |
+| Offer | A discount, code, sale or closing date shown on the page, such as “20% off with code XMAS20”. Its end date, if shown, goes in Due. |
+| Next step | When something needs doing to make use of it, one short task, such as “Book a table before Friday” |
+| Reminded | When it was last mentioned in a Telegram nudge |
 | Source | Where it came from: the website, who forwarded it, or Photo, PDF, Voice note, Location or Note. Shown on the cards. |
 | Session | Things sent within 10 minutes of each other share a session, such as “Sun 13 Dec 2026, 14:05” |
 | Place | A pin on the map. Set only when the coordinates are known (see below). |
@@ -96,6 +99,8 @@ Set-up adds these views. If Notion refuses one, set-up says so and everything el
 | Items | Places | A map of everything with a place |
 | Items | Coming up | A calendar of due dates. Empty until something has a reminder or an event date. |
 | Items | Saved | A calendar of everything, on the day it was saved |
+| Items | To do | Next steps still open, soonest first |
+| Items | On offer | Open offers as cards, ending soonest first |
 | Items | To read | Unread “Read later” items |
 | Items | Receipts | A table of receipts with amounts |
 | Collections | Gallery | Collections as large cards, most recently added to first |
@@ -142,7 +147,9 @@ A link from a Maps app's share button often has the coordinates in it.
 
 - **Share anything** to the bot. Add a comment to say why, for example “for Sam”, “for the Lisbon trip” or “remind me Friday”.
 - **Close lots of tabs at once.** In Safari's tab overview, long-press a tab group and choose **Copy Links**, then paste the list into the bot. Each link becomes its own item, all in one session.
-- **Nothing to read.** A saved message gets a thumbs-up reaction and nothing else. The bot only writes when something goes wrong.
+- **Nothing to read.** A saved message gets a thumbs-up reaction and nothing else. The bot only writes when something goes wrong, or when something needs your attention (below).
+- **Nudges.** At 8am UK time (9am in summer), a short message if something is newly on offer, or an offer, event or task is due within three days. Each item is mentioned once, and again only when its date comes close. No message when there's nothing to say.
+- **Weekly message.** On Sunday evenings: how much was saved, new collections, and what's worth acting on: to-dos, offers and dates in the next fortnight.
 - **Add a note.** Reply to anything you sent to add a note to that item.
 - **Browse** in Notion. Start from the Overview, or open a collection.
 
@@ -154,6 +161,7 @@ A link from a Maps app's share button often has the coordinates in it.
 | `netlify/functions/capture-sweep.mjs` | Runs every 5 minutes. Files anything left in “Filing”, such as the end of a long list of links, or items from a moment when Claude was unavailable. |
 | `netlify/functions/capture-setup.mjs` | The set-up page |
 | `tools/capture/src/notion.mjs` | Creates the databases, and reads and writes items, sessions and collections |
+| `tools/capture/src/digest.mjs` | The morning nudge and the weekly message (`netlify/functions/capture-nudge.mjs`, `capture-weekly.mjs`) |
 | `tools/capture/src/views.mjs` | Creates the galleries, board, map, calendar and overview |
 | `tools/capture/src/filing.mjs` | Saves, then files: covers, places, collections |
 | `tools/capture/src/rules.mjs` | The filing rules and the shape of a filing, shared by both modes |

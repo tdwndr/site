@@ -20,6 +20,11 @@ export const Filing = z.object({
   guess: z.string().nullable(),
   tags: z.array(z.string()),
   due: z.string().nullable(),
+  offer: z.object({
+    summary: z.string(),
+    ends: z.string().nullable(),
+  }).nullable(),
+  nextStep: z.string().nullable(),
   receipt: z.object({
     merchant: z.string().nullable(),
     total: z.number().nullable(),
@@ -88,6 +93,8 @@ Write in plain British English, calm and specific. No emoji, no hype.
 - guess: only when why is null, a brief guess at why they might have kept it, at most 12 words, based on the item and what else they save, for example "Possibly a reference for their own site's typography". It is always shown labelled as a guess, so write it tentatively. Null when why is set or there's nothing reasonable to guess.
 - tags: one to four short lowercase tags that help find it again (topics, people, projects). No tag that just repeats the kind.
 - due: a date as YYYY-MM-DD only when they asked to be reminded or the item has a clear deadline or event date. Resolve words like "Friday" against today's date. Otherwise null.
+- offer: when the item or its page shows something time-limited or worth acting on soon: a discount, sale price, discount code, limited edition or restock, early-bird or closing date, tickets going on sale. summary says what it is in a few words, with the figures shown ("20% off with code XMAS20", "£40.99, down from £55"). ends is YYYY-MM-DD only when the page states an end date. Otherwise offer is null. Never assume an offer that isn't shown.
+- nextStep: when the item needs something done to be useful, the one concrete action, phrased as a short task starting with a verb: "Book a table before Friday", "Use code XMAS20 before it ends", "Renew the passport". Only when there's a real action; most items have none, so null. Wanting something isn't a task: a wish list item only gets a next step if there's a reason to act now, such as an offer ending.
 - receipt: fill only for kind receipt. total is a number without currency symbols; currency is an ISO code such as GBP.
 - place, event, product: fill when the item is one of those, otherwise null.
 - keyText: for screenshots and photos of text, the few lines worth keeping verbatim (a code, a quote, an address, a booking reference). Otherwise null.
