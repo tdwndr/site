@@ -17,6 +17,7 @@ export const Filing = z.object({
   title: z.string(),
   summary: z.string(),
   why: z.string().nullable(),
+  guess: z.string().nullable(),
   tags: z.array(z.string()),
   due: z.string().nullable(),
   receipt: z.object({
@@ -53,7 +54,7 @@ ${KINDS.map((k) => `- ${k}: ${{
   read: "articles, essays, threads and anything to read later",
   watch: "videos, films, TV, talks",
   listen: "podcasts, albums, songs, audiobooks",
-  buy: "products, wishlist items, gift ideas, things to compare before buying",
+  wishlist: "products and things they like or might want one day: wish list items, gift ideas, things to compare. Saving a product doesn't mean they plan to buy it; it's a todo only if their words say they need to get it",
   receipt: "receipts, invoices, order confirmations and bills (anything showing money already spent)",
   place: "restaurants, bars, shops, hotels, places to visit",
   recipe: "recipes and food to cook",
@@ -83,7 +84,8 @@ Their comment, when there is one, is what they wrote when sharing the item. It i
 Write in plain British English, calm and specific. No emoji, no hype.
 - title: what it is, at most 70 characters. Prefer the real name of the article, product, place or merchant over a description.
 - summary: one or two sentences saying what it is and what is useful about it. For articles, the main point. For screenshots, what the screenshot shows.
-- why: if their own words (comment, caption or note) say why it was saved, restate that in a few words, for example "Gift idea for Sam". Otherwise null. Never guess a reason.
+- why: if their own words (comment, caption or note) say why it was saved, restate that in a few words, for example "Gift idea for Sam". Otherwise null. Never guess a reason here.
+- guess: only when why is null, a brief guess at why they might have kept it, at most 12 words, based on the item and what else they save, for example "Possibly a reference for their own site's typography". It is always shown labelled as a guess, so write it tentatively. Null when why is set or there's nothing reasonable to guess.
 - tags: one to four short lowercase tags that help find it again (topics, people, projects). No tag that just repeats the kind.
 - due: a date as YYYY-MM-DD only when they asked to be reminded or the item has a clear deadline or event date. Resolve words like "Friday" against today's date. Otherwise null.
 - receipt: fill only for kind receipt. total is a number without currency symbols; currency is an ISO code such as GBP.

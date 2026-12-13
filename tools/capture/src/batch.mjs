@@ -11,9 +11,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { localDate } from "./config.mjs";
+import { AREAS, KIND_LABELS, localDate, sessionLabel } from "./config.mjs";
 import { Filing, FILING_RULES } from "./rules.mjs";
-import { itemsFromMessages, listCollections, readEntry, sessionItems, STATUS, unsortedItems, waitingItems } from "./notion.mjs";
+import { itemsFromMessages, listCollections, logRun, readEntry, sessionItems, STATUS, unsortedItems, waitingItems } from "./notion.mjs";
 import { applyFiling } from "./filing.mjs";
 
 const EXT = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "application/pdf": "pdf" };
@@ -94,12 +94,25 @@ export async function applyBatch(dir) {
       const f = files.get(id);
       const local = f?.path && f.mime.startsWith("image/") && existsSync(f.path) ? { bytes: new Uint8Array(await readFile(f.path)), mime: f.mime, name: path.basename(f.path) } : null;
       const result = await applyFiling({ id }, parsed.data, { collections: await listCollections(), cover: saved.cover, file: local });
-      report.push({ id, ok: true, title: parsed.data.title, collection: result.collection ? `${result.collection.name}${result.collection.created ? " (new)" : ""}` : null });
+      report.push({ id, ok: true, title: parsed.data.title, category: KIND_LABELS[parsed.data.kind], area: AREAS[parsed.data.area], collection: result.collection ? `${result.collection.name}${result.collection.created ? " (new)" : ""}` : null });
     } catch (e) {
       report.push({ id, ok: false, reason: e.message });
     }
   }
+  if (report.some((r) => !r.skipped)) await logRun(...recap(report)).catch((e) => console.warn("Couldn't write the filing log:", e.message));
   return report;
+}
+
+// A short recap of a run for the filing log: what each item became, and what wasn't filed.
+export function recap(report, when = new Date()) {
+  const filed = report.filter((r) => r.ok);
+  const failed = report.filter((r) => !r.ok && !r.skipped);
+  const heading = [sessionLabel(when), `${filed.length} filed`, ...(failed.length ? [`${failed.length} not filed`] : [])].join(" · ");
+  const lines = [
+    ...filed.map((r) => [{ mention: r.id }, ` → ${[r.category, r.area, r.collection].filter(Boolean).join(" · ")}`]),
+    ...failed.map((r) => ["Not filed: ", { mention: r.id }, ` (${String(r.reason).split("\n")[0].slice(0, 160)})`]),
+  ];
+  return [heading, lines];
 }
 
 // Command line.

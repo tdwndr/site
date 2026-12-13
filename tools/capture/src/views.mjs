@@ -6,18 +6,29 @@ import { COLLECTION_STATUS, COLLECTIONS, ensureDatabases, ITEMS, notion, STATUS,
 
 export const OVERVIEW_HEADING = "Overview";
 
+// The properties each kind of card shows. Source says where each item came from.
+const CARDS = {
+  Gallery: ["Category", "Source", "Collection", "Sent"],
+  "By area": ["Category", "Source", "Collection"],
+  "New this week": ["Category", "Source", "Collection"],
+  Items: ["Category", "Source", "Sent"],
+};
+
 const ids = (properties, names) => names.filter((n) => properties[n]?.id).map((n) => ({ property_id: properties[n].id, visible: true }));
 
 function itemViews(p) {
   const views = [
     { name: "Gallery", type: "gallery", sorts: [{ property: "Sent", direction: "descending" }],
-      configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, ["Category", "Collection", "Sent"]) } },
+      configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, CARDS.Gallery) } },
     { name: "By area", type: "board", sorts: [{ property: "Sent", direction: "descending" }], needs: ["Area"],
-      configuration: { type: "board", group_by: { type: "select", property_id: p.Area?.id, sort: { type: "manual" }, hide_empty_groups: false }, cover: { type: "page_cover" }, cover_size: "small", properties: ids(p, ["Category", "Collection"]) } },
+      configuration: { type: "board", group_by: { type: "select", property_id: p.Area?.id, sort: { type: "manual" }, hide_empty_groups: false }, cover: { type: "page_cover" }, cover_size: "small", properties: ids(p, CARDS["By area"]) } },
     { name: "Places", type: "map", needs: ["Place"],
       configuration: { type: "map", map_by: p.Place?.id, height: "large", properties: ids(p, ["Category", "Summary"]) } },
     { name: "Coming up", type: "calendar", filter: { property: "Due", date: { is_not_empty: true } },
       configuration: { type: "calendar", date_property_id: p.Due?.id, view_range: "month", properties: ids(p, ["Category"]) } },
+    // Everything, on the day it was saved.
+    { name: "Saved", type: "calendar",
+      configuration: { type: "calendar", date_property_id: p.Sent?.id, view_range: "month", properties: ids(p, ["Category", "Source"]) } },
     { name: "To read", type: "list", sorts: [{ property: "Sent", direction: "descending" }],
       filter: { and: [{ property: "Category", select: { equals: KIND_LABELS.read } }, { property: "Status", select: { equals: STATUS.inbox } }] },
       configuration: { type: "list", properties: ids(p, ["Summary", "Sent"]) } },
@@ -69,7 +80,31 @@ export async function ensureViews() {
     { name: "Gallery", type: "gallery", sorts: collections.properties["Last added"] ? [{ property: "Last added", direction: "descending" }] : undefined, configuration: collectionGalleryConfig(collections.properties) },
   ], report);
   await ensureOverview(items, collections, report);
+  await refreshCards(items, report);
   return report;
+}
+
+// Views made before a property existed don't show it: adds it to their cards.
+async function refreshCards(items, report) {
+  const n = notion();
+  const p = items.properties;
+  if (!p.Source) return;
+  try {
+    let cursor;
+    do {
+      const res = await n.views.list({ data_source_id: items.ds, start_cursor: cursor, page_size: 100 });
+      for (const ref of res.results) {
+        const v = await n.views.retrieve({ view_id: ref.id }).catch(() => null);
+        const shown = v?.configuration?.properties;
+        if (!v || !CARDS[v.name] || !Array.isArray(shown) || shown.some((x) => x.property_id === p.Source.id)) continue;
+        await n.request({ path: `views/${v.id}`, method: "patch", body: { configuration: { ...v.configuration, properties: ids(p, CARDS[v.name]) } } });
+        report.push([true, `${v.name}: shows Source`, null]);
+      }
+      cursor = res.has_more ? res.next_cursor : undefined;
+    } while (cursor);
+  } catch (e) {
+    report.push([false, "Showing Source on cards", e.message]);
+  }
 }
 
 async function ensureOverview(items, collections, report) {
@@ -85,7 +120,7 @@ async function ensureOverview(items, collections, report) {
   const p = items.properties;
   const linked = [
     [items, { name: "New this week", type: "gallery", filter: { property: "Sent", date: { on_or_after: "one_week_ago" } }, sorts: [{ property: "Sent", direction: "descending" }],
-      configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, ["Category", "Collection"]) } }],
+      configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, CARDS["New this week"]) } }],
     [collections, { name: "Collections", type: "gallery", filter: { property: "Status", select: { does_not_equal: COLLECTION_STATUS.retired } },
       sorts: collections.properties["Last added"] ? [{ property: "Last added", direction: "descending" }] : undefined, configuration: collectionGalleryConfig(collections.properties) }],
     [items, { name: "Coming up", type: "calendar", filter: { property: "Due", date: { is_not_empty: true } },
@@ -111,7 +146,7 @@ export async function collectionGallery(collectionId) {
     type: "gallery",
     filter: { property: "Collection", relation: { contains: collectionId } },
     sorts: [{ property: "Sent", direction: "descending" }],
-    configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, ["Category", "Sent"]) },
+    configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, CARDS.Items) },
     create_database: { parent: { type: "page_id", page_id: collectionId } },
   });
 }

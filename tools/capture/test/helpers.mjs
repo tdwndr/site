@@ -85,7 +85,9 @@ export function fakeServices() {
       if (method === "GET") return json({ results: (notion.blocks.get(id) ?? []).map(asRead), has_more: false, next_cursor: null });
       const list = notion.blocks.get(id) ?? [];
       const added = body.children.map((b) => ({ id: norm(randomUUID()), ...structuredClone(b) }));
-      list.push(...added);
+      const pos = body.position;
+      const at = pos?.type === "start" ? 0 : pos?.type === "after_block" ? list.findIndex((b) => b.id === norm(pos.after_block.id)) + 1 : list.length;
+      list.splice(at, 0, ...added);
       for (const b of added) if (b[b.type]?.children) notion.blocks.set(b.id, b[b.type].children);
       notion.blocks.set(id, list);
       return json({ results: added });
@@ -118,7 +120,8 @@ export function fakeServices() {
       const id = norm(randomUUID());
       const pageObj = { id, url: `https://www.notion.so/${id}`, created_time: new Date().toISOString(), seq: notion.pages.size, properties: structuredClone(body.properties), parent: body.parent, cover: null };
       notion.pages.set(id, pageObj);
-      notion.blocks.set(id, structuredClone(body.children ?? []));
+      notion.blocks.set(id, structuredClone(body.children ?? []).map((b) => ({ id: norm(randomUUID()), ...b })));
+      if (body.parent.page_id) notion.blocks.get(norm(body.parent.page_id)).push({ id, type: "child_page", child_page: { title: body.properties.title.title[0].text.content } });
       return json(pageObj);
     }
     if ((m = path.match(/^pages\/([\w-]+)$/))) {
@@ -158,7 +161,10 @@ export function fakeServices() {
       }
       return json(notion.views.get(id));
     }
-    if ((m = path.match(/^views\/([\w-]+)$/))) return json(notion.views.get(norm(m[1])));
+    if ((m = path.match(/^views\/([\w-]+)$/))) {
+      if (method === "PATCH") Object.assign(notion.views.get(norm(m[1])), structuredClone(body));
+      return json(notion.views.get(norm(m[1])));
+    }
     return json({ object: "error", code: "invalid_request_url", message: `No fake for ${method} ${path}` }, 400);
   }
 
@@ -202,6 +208,7 @@ export const fakeFiling = (overrides = {}) => async ({ item, page, file, context
     title: page?.title ?? (file ? "Pret A Manger" : (text || "Note").slice(0, 40)),
     summary: "A test summary.",
     why: text.includes("for Sam") ? "Gift idea for Sam" : null,
+    guess: text.includes("for Sam") ? null : "Possibly something to come back to",
     tags: ["Testing", "testing"],
     due: null,
     receipt: file ? { merchant: "Pret", total: 4.5, currency: "GBP", date: "2026-12-12", category: "food" } : null,

@@ -95,7 +95,7 @@ test("the batch lists waiting items with the rules, schema, files and notes", as
 test("applying the filings files each item and builds collections once", async () => {
   const batch = JSON.parse(await readFile(path.join(dir, "batch.json"), "utf8"));
   const byMessage = (s) => batch.items.find((i) => (i.message ?? "").includes(s)).id;
-  const base = { why: null, tags: ["lisbon"], due: null, receipt: null, place: null, event: null, product: null, keyText: null, alsoBelong: [] };
+  const base = { why: null, guess: null, tags: ["lisbon"], due: null, receipt: null, place: null, event: null, product: null, keyText: null, alsoBelong: [] };
   await writeFile(path.join(dir, "filings.json"), JSON.stringify({ filings: [
     { id: byMessage("hotel"), filing: { ...base, kind: "place", area: "personal", title: "Hotel Lisboa", summary: "A hotel.", collection: { choice: "new", id: null, name: "Lisbon trip", summary: "Plans for Lisbon." } } },
     { id: byMessage("receipt"), filing: { ...base, kind: "receipt", area: "personal", title: "Dinner", summary: "Dinner receipt.", receipt: { merchant: "Tasca", total: 42, currency: "EUR", date: "2026-12-12", category: "food" }, collection: { choice: "new", id: null, name: "lisbon trip", summary: "Plans and costs for Lisbon." } } },
@@ -120,8 +120,21 @@ test("applying the filings files each item and builds collections once", async (
   const dentist = items.find((p) => prop(p, "Message") === "remind me Friday to call the dentist");
   assert.equal(prop(dentist, "Status"), STATUS.toFile, "a bad filing leaves it for the next batch");
 
-  // Running it again doesn't refile what's done.
+  // The filing log has a short recap of the run, newest first.
+  const logEntry = fakes.notion.blocks.get(PARENT).find((b) => b.type === "child_page" && b.child_page.title === "Filing log");
+  const log = fakes.notion.blocks.get(logEntry.id);
+  assert.equal(log[0].paragraph.rich_text[0].text.content, "What each filing run changed, newest first.");
+  assert.match(log[1].heading_3.rich_text[0].text.content, / · 2 filed · 1 not filed$/);
+  const line = log[2].bulleted_list_item.rich_text;
+  assert.equal(line[0].mention.page.id, hotel.id);
+  assert.equal(line[1].text.content, " → Places · Personal · Lisbon trip (new)");
+  assert.match(log[4].bulleted_list_item.rich_text[2].text.content, /doesn't match the schema/);
+
+  // Running it again doesn't refile what's done; the log says only what's still wrong.
+  const logged = log.length;
   const again = await applyBatch(dir);
+  assert.equal(fakes.notion.blocks.get(logEntry.id).length, logged + 2);
+  assert.match(fakes.notion.blocks.get(logEntry.id)[1].heading_3.rich_text[0].text.content, / · 0 filed · 1 not filed$/);
   assert.equal(again[0].skipped, true);
   assert.match(again[0].reason, /status is now Inbox/);
 });

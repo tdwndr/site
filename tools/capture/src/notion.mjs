@@ -12,7 +12,7 @@ export const COLLECTION_STATUS = { active: "Active", retired: "Retired" };
 // Messages sent within this long of the last one belong to the same session.
 export const SESSION_GAP_MS = 10 * 60_000;
 
-const KIND_COLOURS = { read: "blue", watch: "purple", listen: "pink", buy: "orange", receipt: "green", place: "brown", recipe: "yellow", event: "red", todo: "red", idea: "yellow", reference: "gray", note: "default" };
+const KIND_COLOURS = { read: "blue", watch: "purple", listen: "pink", wishlist: "orange", receipt: "green", place: "brown", recipe: "yellow", event: "red", todo: "red", idea: "yellow", reference: "gray", note: "default" };
 const AREA_OPTIONS = { select: { options: [{ name: AREAS.personal, color: "blue" }, { name: AREAS.work, color: "orange" }] } };
 
 export const COLLECTION_PROPERTIES = {
@@ -32,6 +32,8 @@ export const ITEM_PROPERTIES = {
   Area: AREA_OPTIONS,
   Summary: { rich_text: {} },
   Why: { rich_text: {} },
+  // A guess at why it was kept, when their own words don't say. Always labelled a guess.
+  "Why (guess)": { rich_text: {} },
   Tags: { multi_select: { options: [] } },
   Link: { url: {} },
   Due: { date: {} },
@@ -41,6 +43,8 @@ export const ITEM_PROPERTIES = {
   Message: { rich_text: {} },
   Comment: { rich_text: {} },
   From: { rich_text: {} },
+  // Where it came from: the website, who forwarded it, or a photo, file or note.
+  Source: { rich_text: {} },
   Session: { rich_text: {} },
   // Which Telegram message it came from, and when to the second (Notion keeps dates to
   // the minute): "1234@1765657080". Ties a comment to its share and a reply to its item.
@@ -257,7 +261,7 @@ export async function hasMedia(pageId) {
 // ---------- items ----------
 
 // Saves what was shared straight away, before it's filed, so nothing can be lost.
-export async function createEntry({ title, text: sent, url, fileBlock, from, sentAt, session, telegram = null }) {
+export async function createEntry({ title, text: sent, url, fileBlock, from, sentAt, session, telegram = null, source = null }) {
   const { items } = await ensureDatabases();
   const children = [];
   if (fileBlock) children.push(fileBlock);
@@ -273,6 +277,7 @@ export async function createEntry({ title, text: sent, url, fileBlock, from, sen
       ...(sent ? { Message: { rich_text: text(sent) } } : {}),
       ...(from ? { From: { rich_text: text(from) } } : {}),
       ...(url ? { Link: { url } } : {}),
+      ...(source && items.properties.Source ? { Source: { rich_text: text(source) } } : {}),
       ...(telegram && items.properties["Telegram message"] ? { "Telegram message": { rich_text: text(telegram) } } : {}),
     },
     children,
@@ -343,6 +348,7 @@ export async function fileEntry(pageId, f, { link = null, cover = null, place = 
     Area: { select: { name: AREAS[f.area] ?? AREAS.personal } },
     Summary: { rich_text: text(f.summary) },
     Why: { rich_text: f.why ? text(f.why) : [] },
+    ...(items.properties["Why (guess)"] ? { "Why (guess)": { rich_text: f.guess && !f.why ? text(f.guess) : [] } } : {}),
     Tags: { multi_select: [...new Set((f.tags ?? []).map((t) => t.toLowerCase().replace(/,/g, " ").trim()).filter(Boolean))].slice(0, 6).map((name) => ({ name })) },
     Due: { date: /^\d{4}-\d{2}-\d{2}$/.test(f.due ?? "") ? { start: f.due } : null },
     Amount: { number: typeof amount === "number" ? amount : null },
@@ -520,3 +526,43 @@ export async function linksWithoutCover(limit = 100) {
 }
 
 export const setCover = (pageId, cover) => notion().pages.update({ page_id: pageId, cover });
+
+// ---------- filing log ----------
+
+export const LOG_TITLE = "Filing log";
+const LOG_INTRO = "What each filing run changed, newest first.";
+
+// The "Filing log" page inside the shared page, made on first use.
+async function logPage() {
+  const n = notion();
+  let cursor;
+  do {
+    const res = await n.blocks.children.list({ block_id: config.notionPageId, start_cursor: cursor, page_size: 100 });
+    const found = res.results.find((b) => b.type === "child_page" && b.child_page.title === LOG_TITLE);
+    if (found) return found.id;
+    cursor = res.has_more ? res.next_cursor : undefined;
+  } while (cursor);
+  const page = await n.pages.create({
+    parent: { type: "page_id", page_id: config.notionPageId },
+    properties: { title: { title: text(LOG_TITLE) } },
+    children: [para(LOG_INTRO)],
+  });
+  return page.id;
+}
+
+// Adds a short recap of one run to the top of the log. Each line is a list of rich
+// text pieces: strings, or { mention: pageId }.
+export async function logRun(heading, lines) {
+  const n = notion();
+  const id = await logPage();
+  const first = (await n.blocks.children.list({ block_id: id, page_size: 1 })).results[0];
+  const rich = (parts) => parts.flatMap((x) => (typeof x === "string" ? text(x) : [mention(x.mention)]));
+  await n.blocks.children.append({
+    block_id: id,
+    position: first && plain({ rich_text: first.paragraph?.rich_text }) === LOG_INTRO ? { type: "after_block", after_block: { id: first.id } } : { type: "start" },
+    children: [
+      { type: "heading_3", heading_3: { rich_text: text(heading) } },
+      ...lines.slice(0, 90).map((l) => ({ type: "bulleted_list_item", bulleted_list_item: { rich_text: rich(l) } })),
+    ],
+  });
+}

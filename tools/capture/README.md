@@ -15,14 +15,14 @@ The brief is in [BRIEF.md](BRIEF.md).
 Any app → Share → Telegram bot → Netlify function → Notion: Items, Collections
                                                          ↑
                     Claude files it: through the API straight away (instant),
-                    or a few times a day in a scheduled Claude Code task (batch)
+                    or once a day in a scheduled Claude Code task (batch)
 ```
 
 ## Filing modes
 
 | | Batch (the default without a Claude API key) | Instant |
 |---|---|---|
-| Who files | A scheduled Claude Code task, a few times a day | The Claude API, as each item arrives |
+| Who files | A scheduled Claude Code task, every evening | The Claude API, as each item arrives |
 | Cost | Covered by your Claude plan (it uses some of your usage allowance) | Billed per item: a fraction of a penny on Haiku 5.5, a few pence on Opus 5.5 |
 | In Telegram | A thumbs-up reaction on your message | The same |
 | Until it's filed | The item already has its title, preview image, map pin and page text, with Status “To file” | — |
@@ -41,11 +41,12 @@ Everything you send.
 |---|---|
 | Name | A clear title: the article, product, place or merchant |
 | Status | Filing → To file (batch mode) → Inbox → Done, or “Couldn’t file” |
-| Category | Read later, Watch, Listen, Buy, Receipts, Places, Recipes, Events, To-do, Ideas, Reference, Notes |
+| Category | Read later, Watch, Listen, Wish list, Receipts, Places, Recipes, Events, To-do, Ideas, Reference, Notes |
 | Area | Personal or Work |
 | Collection | The collection it belongs to, if any |
 | Summary | One or two sentences |
 | Why | Your reason, taken from your own words (“for Sam”). Never guessed. |
+| Why (guess) | When your words don't say why, a short guess at the reason. It's only ever a guess, and stays empty when Why is set. |
 | Tags | A few tags to help find it |
 | Link | The link you shared |
 | Due | When you asked to be reminded, or the event date |
@@ -54,6 +55,7 @@ Everything you send.
 | Message | Your message or caption, exactly as you sent it |
 | Comment | What you wrote when sharing it, if Telegram sent that as a separate message (see below) |
 | From | For forwarded messages: who sent it first, and when |
+| Source | Where it came from: the website, who forwarded it, or Photo, PDF, Voice note, Location or Note. Shown on the cards. |
 | Session | Things sent within 10 minutes of each other share a session, such as “Sun 13 Dec 2026, 14:05” |
 | Place | A pin on the map. Set only when the coordinates are known (see below). |
 | Telegram message | Which message it came from. Used to match comments and replies; you can hide it. |
@@ -92,11 +94,13 @@ Set-up adds these views. If Notion refuses one, set-up says so and everything el
 | Items | Gallery | Everything, newest first, as cards with covers |
 | Items | By area | A board with Personal and Work columns |
 | Items | Places | A map of everything with a place |
-| Items | Coming up | A calendar of due dates |
+| Items | Coming up | A calendar of due dates. Empty until something has a reminder or an event date. |
+| Items | Saved | A calendar of everything, on the day it was saved |
 | Items | To read | Unread “Read later” items |
 | Items | Receipts | A table of receipts with amounts |
 | Collections | Gallery | Collections as large cards, most recently added to first |
 | Your page | Overview | New this week, Collections, and Coming up |
+| Your page | Filing log | A page with a short recap of each filing run: what each item became, and anything not filed |
 
 The Overview is found by its heading. To rebuild it, delete the “Overview” heading and its views, then run set-up again.
 
@@ -132,7 +136,7 @@ A link from a Maps app's share button often has the coordinates in it.
    - a network secret for `api.notion.com` holding the Notion integration secret
    - the environment variable `NOTION_PAGE_ID`
 
-   Then create a scheduled task in that environment that follows [BATCH.md](BATCH.md) a few times a day.
+   Then create a scheduled task in that environment that follows [BATCH.md](BATCH.md) once a day, in the evening. It runs in the cloud, so your computer doesn't need to be on.
 
 ## Using it
 

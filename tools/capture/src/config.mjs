@@ -7,12 +7,12 @@ export function env(key, fallback = undefined) {
 }
 
 export const KINDS = [
-  "read", "watch", "listen", "buy", "receipt", "place",
+  "read", "watch", "listen", "wishlist", "receipt", "place",
   "recipe", "event", "todo", "idea", "reference", "note",
 ];
 
 export const KIND_LABELS = {
-  read: "Read later", watch: "Watch", listen: "Listen", buy: "Buy",
+  read: "Read later", watch: "Watch", listen: "Listen", wishlist: "Wish list",
   receipt: "Receipts", place: "Places", recipe: "Recipes", event: "Events",
   todo: "To-do", idea: "Ideas", reference: "Reference", note: "Notes",
 };

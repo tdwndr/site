@@ -121,14 +121,17 @@ test("set-up needs the secret, creates both databases with their views, and conn
   assert.match(html, /<h1>Ready<\/h1>/);
   assert.equal(fakes.notion.databases.size, 2);
   const items = dsByTitle(ITEMS), cols = dsByTitle(COLLECTIONS);
-  for (const name of ["Sent", "Message", "From", "Session", "Area", "Collection", "Place"]) assert.ok(items.properties[name], name);
+  for (const name of ["Sent", "Message", "Comment", "From", "Source", "Session", "Why (guess)", "Telegram message", "Area", "Collection", "Place"]) assert.ok(items.properties[name], name);
   assert.equal(items.properties.Collection.relation.data_source_id, cols.id);
   assert.ok(cols.properties.Items, "the relation is two-way");
   assert.equal(cols.properties["Item count"].rollup.function, "count");
   assert.equal(cols.properties["Last added"].rollup.rollup_property_name, "Sent");
   const views = [...fakes.notion.views.values()];
   const names = (ds) => views.filter((v) => v.data_source_id === ds && !v.create_database).map((v) => v.name).sort();
-  assert.deepEqual(names(items.id), ["By area", "Coming up", "Gallery", "Places", "Receipts", "To read"]);
+  assert.deepEqual(names(items.id), ["By area", "Coming up", "Gallery", "Places", "Receipts", "Saved", "To read"]);
+  assert.equal(views.find((v) => v.name === "Saved").configuration.date_property_id, items.properties.Sent.id);
+  const gallery = views.find((v) => v.name === "Gallery" && v.data_source_id === items.id);
+  assert.ok(gallery.configuration.properties.some((x) => x.property_id === items.properties.Source.id), "cards show where things came from");
   assert.deepEqual(names(cols.id), ["Gallery"]);
   assert.equal(views.find((v) => v.name === "By area").configuration.group_by.property_id, items.properties.Area.id);
   assert.equal(views.find((v) => v.name === "Places").configuration.map_by, items.properties.Place.id);
@@ -138,12 +141,14 @@ test("set-up needs the secret, creates both databases with their views, and conn
   const hookCall = sent("setWebhook")[0];
   assert.equal(hookCall.body.url, "https://example.test/tools/capture/telegram");
   assert.equal(hookCall.body.secret_token, webhookSecret());
-  // Running it again reuses everything.
+  // Running it again reuses everything, and adds Source to cards made before it existed.
+  gallery.configuration.properties = gallery.configuration.properties.filter((x) => x.property_id !== items.properties.Source.id);
   const before = fakes.notion.views.size;
   resetNotionForTests();
   await runSetup();
   assert.equal(fakes.notion.databases.size, 2);
   assert.equal(fakes.notion.views.size, before);
+  assert.ok(gallery.configuration.properties.some((x) => x.property_id === items.properties.Source.id));
 });
 
 test("a deleted property is put back", async () => {
@@ -188,6 +193,8 @@ test("a shared link is saved to Notion and filed, with a reaction and no reply",
   assert.equal(prop(p, "Status"), STATUS.inbox);
   assert.equal(prop(p, "Category"), "Read later");
   assert.equal(prop(p, "Why"), "Gift idea for Sam");
+  assert.equal(p.properties["Why (guess)"].rich_text.length, 0, "no guess when their words say why");
+  assert.equal(prop(p, "Source"), "news.example");
   assert.deepEqual(prop(p, "Tags"), ["testing"]);
   assert.equal(fakes.notion.blocks.get(p.id)[0].quote.rich_text[0].text.content, "for Sam https://news.example/story");
   assert.equal(prop(p, "Message"), "for Sam https://news.example/story");
@@ -349,6 +356,8 @@ test("forwarded messages say who from and when", async () => {
   await settle();
   const p = pages().find((x) => prop(x, "Message") === "worth a look");
   assert.equal(prop(p, "From"), "Ana Silva, 2 Dec 2026");
+  assert.equal(prop(p, "Source"), "Forwarded: Ana Silva");
+  assert.equal(prop(p, "Why (guess)"), "Possibly something to come back to");
 });
 
 test("a lasting theme becomes a collection, gathers related items, and gets a cover and gallery", async () => {

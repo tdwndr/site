@@ -38,6 +38,19 @@ export function splitShare(text = "") {
   return raw.map((u, i) => ({ text: paired ? words[i] : rest, url: cleanUrl(u) }));
 }
 
+// Where an item came from, in a word or two: the website, who forwarded it, or what
+// kind of thing was sent.
+export function sourceFor({ url = null, file = null, location = null, from = null }) {
+  if (from) return `Forwarded: ${from.split(",")[0]}`;
+  if (url) { try { return new URL(url).hostname.replace(/^(www|m)\./, ""); } catch {} }
+  if (file) {
+    const m = file.mime;
+    return m.startsWith("image/") ? "Photo" : m === "application/pdf" ? "PDF" : /voice/.test(file.name ?? "") ? "Voice note" : m.startsWith("audio/") ? "Audio" : m.startsWith("video/") ? "Video" : "File";
+  }
+  if (location) return "Location";
+  return "Note";
+}
+
 const working = (text, url, file) => (url ? url : text ? text.slice(0, 80) : file ? (file.mime.startsWith("image/") ? "Photo" : file.name || "File") : "Untitled");
 const best = (p, what) => p.catch((e) => { console.warn(`${what} failed:`, e.message); return null; });
 
@@ -65,7 +78,7 @@ export async function save({ text = "", file = null, location = null, from = nul
   // A few at a time: Notion allows about three requests a second.
   for (let i = 0; i < parts.length; i += 3) {
     entries.push(...(await Promise.all(parts.slice(i, i + 3).map(async (p) => {
-      const page = await createEntry({ title: working(p.text, p.url, file), text: p.text, url: p.url, fileBlock, from, sentAt, session, telegram: messageId ? telegramRef(messageId, sentAt) : null });
+      const page = await createEntry({ title: working(p.text, p.url, file), text: p.text, url: p.url, fileBlock, from, sentAt, session, telegram: messageId ? telegramRef(messageId, sentAt) : null, source: sourceFor({ url: p.url, file, location, from }) });
       return { ...page, session, place, input: { text: p.text || null, url: p.url, forwardedFrom: from, sent: sessionLabel(sentAt) }, file };
     }))));
   }
