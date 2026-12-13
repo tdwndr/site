@@ -1,6 +1,6 @@
 // The web archive's API. Everything here needs the signed-in cookie.
 import { authorised, sameOrigin } from "../butler/auth.mjs";
-import { config as settings, keys, KINDS, env } from "../butler/config.mjs";
+import { config as settings, keys, KINDS, env, useRequestOrigin } from "../butler/config.mjs";
 import { deleteItem, getFile, getItem, listEntries, updateItem } from "../butler/store.mjs";
 import { tg } from "../butler/telegram.mjs";
 import { workThenChain } from "../butler/worker.mjs";
@@ -21,7 +21,7 @@ async function me() {
 
 async function connectTelegram() {
   if (!settings.telegramToken) return json({ error: "Add TELEGRAM_BOT_TOKEN in Netlify first, then redeploy." }, 400);
-  if (!settings.siteUrl.startsWith("https://")) return json({ error: "The site needs an https address (set BUTLER_URL)." }, 400);
+  if (!settings.siteUrl.startsWith("https://")) return json({ error: "Telegram needs an https address. Open this page on your live site or a deploy preview." }, 400);
   await tg("setWebhook", {
     url: `${settings.siteUrl}/api/butler/telegram`,
     secret_token: keys.telegramWebhook,
@@ -58,6 +58,7 @@ async function patchItem(id, body) {
 }
 
 export default async (req, context) => {
+  useRequestOrigin(req);
   if (!authorised(req)) return json({ error: "Not signed in." }, 401);
   if (req.method !== "GET" && !sameOrigin(req)) return json({ error: "Not allowed." }, 403);
   const path = new URL(req.url).pathname.replace(/^\/api\/butler\/?/, "").split("/").filter(Boolean);

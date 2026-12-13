@@ -1,5 +1,6 @@
 // Saves anything posted from an iOS Shortcut, the Android share sheet, a bookmarklet
 // or the archive's own Add box. Accepts JSON, a normal form or a file upload.
+import { useRequestOrigin } from "../butler/config.mjs";
 import { authorised, sameOrigin } from "../butler/auth.mjs";
 import { capture } from "../butler/ingest.mjs";
 import { extractUrls } from "../butler/link.mjs";
@@ -38,6 +39,7 @@ async function readInput(req) {
 }
 
 export default async (req, context) => {
+  useRequestOrigin(req);
   let input;
   try { input = await readInput(req); } catch { return Response.json({ error: "Couldn't read what was sent." }, { status: 400 }); }
   if (!authorised(req, { allowToken: true, formToken: input.token })) return Response.json({ error: "Not signed in." }, { status: 401 });

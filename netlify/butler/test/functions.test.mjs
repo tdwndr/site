@@ -174,3 +174,14 @@ test("web sign-in, list, edit and file download", async () => {
   assert.equal(hookCall.body.url, "https://example.test/api/butler/telegram");
   assert.equal(hookCall.body.secret_token, keys.telegramWebhook);
 });
+
+test("a deploy preview points Telegram and links at itself, not the live site", async () => {
+  const ok = await login(new Request("https://example.test/api/butler/login", { method: "POST", body: JSON.stringify({ password: "open sesame" }) }));
+  const cookie = ok.headers.get("set-cookie").split(";")[0];
+  const preview = "https://deploy-preview-30--site.netlify.app";
+  tgFake.calls.length = 0;
+  await api(new Request(`${preview}/api/butler/connect-telegram`, { method: "POST", headers: { cookie, origin: preview } }), context);
+  assert.equal(tgFake.calls.find((c) => c.method === "setWebhook").body.url, `${preview}/api/butler/telegram`);
+  const me = await (await api(new Request(`${preview}/api/butler/me`, { headers: { cookie } }), context)).json();
+  assert.equal(me.captureUrl, `${preview}/api/butler/capture`);
+});

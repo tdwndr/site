@@ -17,6 +17,16 @@ export const KIND_LABELS = {
   todo: "To-do", idea: "Ideas", reference: "Reference", note: "Notes",
 };
 
+// The address of the deploy handling the current request, so a deploy preview links to
+// itself (and points Telegram at itself) rather than at the live site.
+let requestOrigin = null;
+export function useRequestOrigin(req) {
+  try {
+    const u = new URL(req.url);
+    if (u.protocol === "https:" || u.hostname === "localhost") requestOrigin = u.origin;
+  } catch {}
+}
+
 export const config = {
   get model() { return env("BUTLER_MODEL", "claude-opus-5-5"); },
   get effort() { return env("BUTLER_EFFORT", "low"); },
@@ -24,7 +34,7 @@ export const config = {
   get telegramToken() { return env("TELEGRAM_BOT_TOKEN"); },
   get ownerId() { return env("TELEGRAM_OWNER_ID"); },
   get password() { return env("BUTLER_PASSWORD"); },
-  get siteUrl() { return (env("BUTLER_URL") || env("URL") || "").replace(/\/$/, ""); },
+  get siteUrl() { return (requestOrigin || env("BUTLER_URL") || env("URL") || "").replace(/\/$/, ""); },
 };
 
 function secret() {

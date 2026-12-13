@@ -1,10 +1,11 @@
 // Telegram webhook: every message to the bot arrives here.
-import { keys } from "../butler/config.mjs";
+import { keys, useRequestOrigin } from "../butler/config.mjs";
 import { handleUpdate } from "../butler/bot.mjs";
 import { firstTime } from "../butler/store.mjs";
 import { workThenChain } from "../butler/worker.mjs";
 
 export default async (req, context) => {
+  useRequestOrigin(req);
   if (req.headers.get("x-telegram-bot-api-secret-token") !== keys.telegramWebhook) {
     return new Response("Not allowed", { status: 401 });
   }
