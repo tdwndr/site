@@ -5,6 +5,7 @@ import { config, KIND_LABELS } from "./config.mjs";
 import { COLLECTION_STATUS, COLLECTIONS, ensureDatabases, ITEMS, notion, STATUS, text } from "./notion.mjs";
 
 export const OVERVIEW_HEADING = "Overview";
+export const TO_FILE_HEADING = "To file";
 
 // The properties each kind of card shows. Source says where each item came from.
 const CARDS = {
@@ -35,6 +36,9 @@ function itemViews(p) {
     { name: "On offer", type: "gallery", needs: ["Offer"], sorts: [{ property: "Due", direction: "ascending" }],
       filter: { and: [{ property: "Offer", rich_text: { is_not_empty: true } }, { property: "Status", select: { does_not_equal: STATUS.done } }] },
       configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, ["Offer", "Due", "Source"]) } },
+    { name: "To file", type: "gallery", sorts: [{ property: "Sent", direction: "descending" }],
+      filter: { property: "Status", select: { equals: STATUS.toFile } },
+      configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "small", cover_aspect: "cover", properties: ids(p, ["Source", "Comment", "Sent"]) } },
     { name: "To read", type: "list", sorts: [{ property: "Sent", direction: "descending" }],
       filter: { and: [{ property: "Category", select: { equals: KIND_LABELS.read } }, { property: "Status", select: { equals: STATUS.inbox } }] },
       configuration: { type: "list", properties: ids(p, ["Summary", "Sent"]) } },
@@ -85,6 +89,7 @@ export async function ensureViews() {
   await addViews(collections, COLLECTIONS, [
     { name: "Gallery", type: "gallery", sorts: collections.properties["Last added"] ? [{ property: "Last added", direction: "descending" }] : undefined, configuration: collectionGalleryConfig(collections.properties) },
   ], report);
+  await ensureToFile(items, report);
   await ensureOverview(items, collections, report);
   await refreshCards(items, report);
   return report;
@@ -110,6 +115,42 @@ async function refreshCards(items, report) {
     } while (cursor);
   } catch (e) {
     report.push([false, "Showing Source on cards", e.message]);
+  }
+}
+
+// A section at the top of the home page with what's saved but not yet filed, so it's
+// clear what the next batch will pick up.
+async function ensureToFile(items, report) {
+  const n = notion();
+  const label = `Home: ${TO_FILE_HEADING}`;
+  try {
+    const page = (await n.blocks.children.list({ block_id: config.notionPageId, page_size: 100 })).results;
+    if (page.some((b) => b.type === "heading_2" && b.heading_2.rich_text.map((t) => t.plain_text ?? t.text?.content).join("") === TO_FILE_HEADING)) return;
+    await n.blocks.children.append({
+      block_id: config.notionPageId,
+      position: { type: "start" },
+      children: [
+        { type: "heading_2", heading_2: { rich_text: text(TO_FILE_HEADING) } },
+        { type: "paragraph", paragraph: { rich_text: text("Saved, and waiting for the evening batch to file them.") } },
+      ],
+    });
+    // Notion's reply to a positioned append isn't just the new blocks, so find the
+    // paragraph again and put the view straight after it.
+    const now = (await n.blocks.children.list({ block_id: config.notionPageId, page_size: 5 })).results;
+    const after = now[now.findIndex((b) => b.type === "heading_2") + 1];
+    const p = items.properties;
+    await n.views.create({
+      data_source_id: items.ds,
+      name: TO_FILE_HEADING,
+      type: "gallery",
+      filter: { property: "Status", select: { equals: STATUS.toFile } },
+      sorts: [{ property: "Sent", direction: "descending" }],
+      configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "small", cover_aspect: "cover", properties: ids(p, ["Source", "Comment", "Sent"]) },
+      create_database: { parent: { type: "page_id", page_id: config.notionPageId }, position: { type: "after_block", block_id: after.id } },
+    });
+    report.push([true, label, null]);
+  } catch (e) {
+    report.push([false, label, e.message]);
   }
 }
 

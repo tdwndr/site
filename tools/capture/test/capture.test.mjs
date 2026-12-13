@@ -128,7 +128,7 @@ test("set-up needs the secret, creates both databases with their views, and conn
   assert.equal(cols.properties["Last added"].rollup.rollup_property_name, "Sent");
   const views = [...fakes.notion.views.values()];
   const names = (ds) => views.filter((v) => v.data_source_id === ds && !v.create_database).map((v) => v.name).sort();
-  assert.deepEqual(names(items.id), ["By area", "Coming up", "Gallery", "On offer", "Places", "Receipts", "Saved", "To do", "To read"]);
+  assert.deepEqual(names(items.id), ["By area", "Coming up", "Gallery", "On offer", "Places", "Receipts", "Saved", "To do", "To file", "To read"]);
   assert.equal(views.find((v) => v.name === "Saved").configuration.date_property_id, items.properties.Sent.id);
   const gallery = views.find((v) => v.name === "Gallery" && v.data_source_id === items.id);
   assert.ok(gallery.configuration.properties.some((x) => x.property_id === items.properties.Source.id), "cards show where things came from");
@@ -136,8 +136,12 @@ test("set-up needs the secret, creates both databases with their views, and conn
   assert.equal(views.find((v) => v.name === "By area").configuration.group_by.property_id, items.properties.Area.id);
   assert.equal(views.find((v) => v.name === "Places").configuration.map_by, items.properties.Place.id);
   const home = fakes.notion.blocks.get(PARENT);
+  // What's waiting to be filed comes first on the home page.
+  assert.equal(home[0].heading_2.rich_text[0].text.content, "To file");
+  assert.equal(home[2].type, "child_database");
+  assert.deepEqual(fakes.notion.views.get(home[2].linked_view).filter, { property: "Status", select: { equals: STATUS.toFile } });
   assert.ok(home.some((b) => b.type === "heading_2" && b.heading_2.rich_text[0].text.content === "Overview"));
-  assert.deepEqual(views.filter((v) => v.create_database?.parent.page_id === PARENT).map((v) => v.name), ["New this week", "Collections", "Coming up"]);
+  assert.deepEqual(views.filter((v) => v.create_database?.parent.page_id === PARENT).map((v) => v.name), ["To file", "New this week", "Collections", "Coming up"]);
   const hookCall = sent("setWebhook")[0];
   assert.equal(hookCall.body.url, "https://example.test/tools/capture/telegram");
   assert.equal(hookCall.body.secret_token, webhookSecret());
