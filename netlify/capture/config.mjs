@@ -24,6 +24,14 @@ export const config = {
   get telegramToken() { return env("TELEGRAM_BOT_TOKEN"); },
   get ownerId() { return env("TELEGRAM_OWNER_ID"); },
   get notionToken() { return env("NOTION_TOKEN"); },
+  // "instant" files each item with the Claude API as it arrives. "batch" saves items
+  // and leaves them for a scheduled Claude Code task (see BATCH.md). Without an
+  // ANTHROPIC_API_KEY, batch is the only option.
+  get filing() {
+    const chosen = env("CAPTURE_FILING");
+    if (chosen === "batch" || !env("ANTHROPIC_API_KEY")) return "batch";
+    return chosen === "instant" || !chosen ? "instant" : "batch";
+  },
   // Accepts a bare ID or a pasted Notion link.
   get notionPageId() {
     const raw = env("NOTION_PAGE_ID", "");

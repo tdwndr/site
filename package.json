@@ -4,7 +4,9 @@
   "type": "module",
   "description": "Static site, plus the Netlify Functions that file what I share into Notion.",
   "scripts": {
-    "test": "node --test netlify/capture/test/*.test.mjs"
+    "test": "node --test netlify/capture/test/*.test.mjs",
+    "batch:list": "NODE_USE_ENV_PROXY=1 NOTION_TOKEN=\"${NOTION_TOKEN:-added-by-proxy}\" node netlify/capture/batch.mjs list",
+    "batch:apply": "NODE_USE_ENV_PROXY=1 NOTION_TOKEN=\"${NOTION_TOKEN:-added-by-proxy}\" node netlify/capture/batch.mjs apply"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",

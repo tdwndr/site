@@ -6,7 +6,8 @@ import { AREAS, config, KIND_LABELS, localIso, sessionLabel } from "./config.mjs
 
 export const ITEMS = "Items";
 export const COLLECTIONS = "Collections";
-export const STATUS = { filing: "Filing", inbox: "Inbox", done: "Done", failed: "Couldn’t file" };
+export const STATUS = { filing: "Filing", toFile: "To file", inbox: "Inbox", done: "Done", failed: "Couldn’t file" };
+export const DETAILS_HEADING = "Page details";
 export const COLLECTION_STATUS = { active: "Active", retired: "Retired" };
 // Messages sent within this long of the last one belong to the same session.
 export const SESSION_GAP_MS = 10 * 60_000;
@@ -24,7 +25,7 @@ export const COLLECTION_PROPERTIES = {
 export const ITEM_PROPERTIES = {
   Name: { title: {} },
   Status: { select: { options: [
-    { name: STATUS.filing, color: "gray" }, { name: STATUS.inbox, color: "blue" },
+    { name: STATUS.filing, color: "gray" }, { name: STATUS.toFile, color: "yellow" }, { name: STATUS.inbox, color: "blue" },
     { name: STATUS.done, color: "green" }, { name: STATUS.failed, color: "red" },
   ] } },
   Category: { select: { options: Object.entries(KIND_LABELS).map(([k, name]) => ({ name, color: KIND_COLOURS[k] })) } },
@@ -233,19 +234,30 @@ export async function createEntry({ title, text: sent, url, fileBlock, from, sen
 export async function readEntry(pageId) {
   const n = notion();
   const page = await n.pages.retrieve({ page_id: pageId });
-  const { results } = await n.blocks.children.list({ block_id: pageId, page_size: 20 });
+  const { results } = await n.blocks.children.list({ block_id: pageId, page_size: 50 });
   const quote = results.find((b) => b.type === "quote");
   const media = results.find((b) => ["image", "pdf", "file", "audio", "video"].includes(b.type));
   let file = null;
-  if (media) {
+  const src = media ? (media[media.type].type === "file" ? media[media.type].file.url : media[media.type].external?.url) : null;
+  if (media && src) {
     const f = media[media.type];
-    const src = f.type === "file" ? f.file.url : f.external?.url;
     const ext = (new URL(src).pathname.split(".").pop() || "").toLowerCase();
     const mime = media.type === "pdf" ? "application/pdf" : media.type === "image" ? ({ png: "image/png", gif: "image/gif", webp: "image/webp" }[ext] ?? "image/jpeg") : "application/octet-stream";
     file = { src, mime, name: f.name ?? null };
   }
   const p = page.properties;
+  const detailsBlock = results.find((b) => b.type === "toggle" && plain({ rich_text: b.toggle.rich_text }) === DETAILS_HEADING);
+  const details = detailsBlock
+    ? (await n.blocks.children.list({ block_id: detailsBlock.id, page_size: 50 })).results.map((b) => plain({ rich_text: b[b.type]?.rich_text })).filter(Boolean).join("\n")
+    : null;
   return {
+    title: plain(p.Name),
+    status: p.Status?.select?.name ?? null,
+    sent: p.Sent?.date?.start ?? null,
+    details,
+    notes: results.filter((b) => b.type === "paragraph").map((b) => plain({ rich_text: b.paragraph.rich_text })).filter((t) => t.startsWith("Note: ")).map((t) => t.slice(6)),
+    place: p.Place?.place ?? null,
+    cover: page.cover ?? null,
     text: plain(p.Message) || (quote ? quote.quote.rich_text.map((t) => t.plain_text ?? t.text?.content).join("") : null),
     url: p.Link?.url ?? null,
     from: plain(p.From) || null,
@@ -295,6 +307,42 @@ export async function fileEntry(pageId, f, { link = null, cover = null, place = 
   if (children.length) await n.blocks.children.append({ block_id: pageId, children });
 }
 
+// For batch filing: everything that doesn't need Claude, done as soon as an item is
+// saved. The link's title and preview image, a map pin, and the page's text, kept so
+// the batch can file it later without fetching the page again.
+export async function prepareEntry(pageId, { title = null, link = null, cover = null, place = null, details = [] } = {}) {
+  const n = notion();
+  const { items } = await ensureDatabases();
+  await n.pages.update({
+    page_id: pageId,
+    properties: {
+      Status: { select: { name: STATUS.toFile } },
+      ...(title ? { Name: { title: text(title, 200) } } : {}),
+      ...(link ? { Link: { url: link } } : {}),
+      ...(place && items.properties.Place ? { Place: { place } } : {}),
+    },
+    ...(cover ? { cover } : {}),
+  });
+  if (details.length) {
+    await n.blocks.children.append({ block_id: pageId, children: [{
+      type: "toggle",
+      toggle: { rich_text: text(DETAILS_HEADING), children: details.slice(0, 40).map((d) => para(d)) },
+    }] });
+  }
+}
+
+// Items waiting for the next batch, oldest first.
+export async function waitingItems(limit = 25) {
+  const { items } = await ensureDatabases();
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { property: "Status", select: { equals: STATUS.toFile } },
+    sorts: [{ timestamp: "created_time", direction: "ascending" }],
+    page_size: limit,
+  });
+  return res.results.filter((p) => !p.in_trash).map((p) => p.id.replace(/-/g, ""));
+}
+
 export async function markFailed(pageId, reason) {
   await notion().pages.update({
     page_id: pageId,
@@ -342,6 +390,7 @@ export async function unsortedItems({ exclude = [], limit = 40 } = {}) {
       { property: "Collection", relation: { is_empty: true } },
       { property: "Status", select: { does_not_equal: STATUS.filing } },
       { property: "Status", select: { does_not_equal: STATUS.failed } },
+      { property: "Status", select: { does_not_equal: STATUS.toFile } },
     ] },
     sorts: [{ timestamp: "created_time", direction: "descending" }],
     page_size: limit,

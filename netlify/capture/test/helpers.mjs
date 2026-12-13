@@ -74,10 +74,13 @@ export function fakeServices() {
     let m;
     if ((m = path.match(/^blocks\/([\w-]+)\/children$/))) {
       const id = norm(m[1]);
-      if (method === "GET") return json({ results: notion.blocks.get(id) ?? [], has_more: false, next_cursor: null });
+      // Like Notion, uploaded files read back as temporary file URLs.
+      const asRead = (b) => (b[b.type]?.type === "file_upload" ? { ...b, [b.type]: { type: "file", file: { url: `https://files.example/${b[b.type].file_upload.id}.jpg?sig=1` } } } : b);
+      if (method === "GET") return json({ results: (notion.blocks.get(id) ?? []).map(asRead), has_more: false, next_cursor: null });
       const list = notion.blocks.get(id) ?? [];
       const added = body.children.map((b) => ({ id: norm(randomUUID()), ...structuredClone(b) }));
       list.push(...added);
+      for (const b of added) if (b[b.type]?.children) notion.blocks.set(b.id, b[b.type].children);
       notion.blocks.set(id, list);
       return json({ results: added });
     }

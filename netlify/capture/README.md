@@ -2,8 +2,8 @@
 
 Share anything to a Telegram bot and find it filed in Notion. Links, screenshots, photos, receipts, PDFs, voice notes, locations and notes to self all work.
 
-Each item is saved to Notion straight away, with a record of when and how it was sent. Then Claude reads it and:
-- works out what it is
+Each item is saved to Notion straight away, with a record of when and how it was sent. Then Claude files it, either straight away or in batches (see [Filing modes](#filing-modes)). Filing:
+- works out what the item is
 - gives it a clear title and a short summary
 - picks out the useful details (totals, dates, places, prices)
 - labels it personal or work
@@ -13,9 +13,21 @@ The brief is in [BRIEF.md](BRIEF.md).
 
 ```
 Any app → Share → Telegram bot → Netlify function → Notion: Items, Collections
-                                        │
-                                        └─ Claude reads the link, image or PDF and files it
+                                                         ↑
+                    Claude files it: through the API straight away (instant),
+                    or a few times a day in a scheduled Claude Code task (batch)
 ```
+
+## Filing modes
+
+| | Batch (the default without a Claude API key) | Instant |
+|---|---|---|
+| Who files | A scheduled Claude Code task, a few times a day | The Claude API, as each item arrives |
+| Cost | Covered by your Claude plan (it uses some of your usage allowance) | Billed per item: a fraction of a penny on Haiku 5.5, a few pence on Opus 5.5 |
+| Telegram reply | “Saved. It’ll be filed in the next batch.” | What it was filed as, the area and the collection |
+| Until it's filed | The item already has its title, preview image, map pin and page text, with Status “To file” | — |
+
+Batch mode is described in [BATCH.md](BATCH.md). To switch to instant filing, add `ANTHROPIC_API_KEY` in Netlify and redeploy.
 
 ## What you get in Notion
 
@@ -28,7 +40,7 @@ Everything you send.
 | Property | What's in it |
 |---|---|
 | Name | A clear title: the article, product, place or merchant |
-| Status | Filing → Inbox → Done (or “Couldn’t file”) |
+| Status | Filing → To file (batch mode) → Inbox → Done, or “Couldn’t file” |
 | Category | Read later, Watch, Listen, Buy, Receipts, Places, Recipes, Events, To-do, Ideas, Reference, Notes |
 | Area | Personal or Work |
 | Collection | The collection it belongs to, if any |
@@ -87,7 +99,7 @@ A map pin needs exact coordinates. Claude never guesses them. An item gets a pin
 
 A link from a Maps app's share button often has the coordinates in it.
 
-## Set-up (about 15 minutes)
+## Set-up (about 30 minutes)
 
 1. **Notion integration.** Go to notion.so/profile/integrations and choose **New integration**. Pick your workspace, keep the type as Internal, and save. Copy the **Internal Integration Secret**.
 2. **Notion page.** Create a page to hold everything (for example, “Inbox”). In its ••• menu, choose **Connections** and add your integration. Copy the page's link.
@@ -96,17 +108,22 @@ A link from a Maps app's share button often has the coordinates in it.
 
    | Variable | Value |
    |---|---|
-   | `ANTHROPIC_API_KEY` | An API key from console.anthropic.com |
+   | `ANTHROPIC_API_KEY` | Optional. Only for instant filing: an API key from console.anthropic.com |
    | `NOTION_TOKEN` | The integration secret from step 1 |
    | `NOTION_PAGE_ID` | The page link from step 2 (the whole link is fine) |
    | `TELEGRAM_BOT_TOKEN` | The token from step 3 |
    | `CAPTURE_SECRET` | A long random string. Run `openssl rand -hex 32` to make one. |
-   | `CAPTURE_MODEL` | Optional. Defaults to `claude-opus-5-5`. `claude-haiku-5-5` costs about 40× less per item. |
+   | `CAPTURE_MODEL` | Optional, instant filing only. Defaults to `claude-opus-5-5`. `claude-haiku-5-5` costs about 40× less per item. |
    | `CAPTURE_TIMEZONE` | Optional. Defaults to `Europe/London`. Used for Sent times, session labels and words like “Friday”. |
 
 5. **Deploy.** Then open `https://<your site>/api/capture/setup?key=<CAPTURE_SECRET>`. It checks each setting, creates both databases and their views, and connects the bot. You can run it again at any time; it won't duplicate anything.
 6. **Claim the bot.** Send it any message. It replies with your Telegram ID. Add that as `TELEGRAM_OWNER_ID`, then redeploy. From then on the bot only answers you.
 7. **Make sharing one tap.** Pin the bot's chat in Telegram. On iPhone, recent Telegram chats appear at the top of the share sheet.
+8. **Batch filing only: schedule the filing.** In Claude Code, the **Capture** cloud environment needs two things:
+   - a network secret for `api.notion.com` holding the Notion integration secret
+   - the environment variable `NOTION_PAGE_ID`
+
+   Then create a scheduled task in that environment that follows [BATCH.md](BATCH.md) a few times a day.
 
 ## Using it
 
@@ -126,7 +143,9 @@ A link from a Maps app's share button often has the coordinates in it.
 | `netlify/capture/notion.mjs` | Creates the databases, and reads and writes items, sessions and collections |
 | `netlify/capture/views.mjs` | Creates the galleries, board, map, calendar and overview |
 | `netlify/capture/filing.mjs` | Saves, then files: covers, places, collections |
-| `netlify/capture/ai.mjs` | Asks Claude to file an item (structured output). Claude also sees the item's session, the existing collections and recent unsorted items. |
+| `netlify/capture/rules.mjs` | The filing rules and the shape of a filing, shared by both modes |
+| `netlify/capture/ai.mjs` | Instant mode: asks the Claude API to file an item (structured output). Claude also sees the item's session, the existing collections and recent unsorted items. |
+| `netlify/capture/batch.mjs` | Batch mode: `npm run batch:list` gathers waiting items for the scheduled task, and `npm run batch:apply` writes its filings to Notion |
 | `netlify/capture/link.mjs` | Reads web pages (title, description, preview image, main text, recipe and product data) and maps links |
 
 Reliability:
@@ -139,13 +158,16 @@ Reliability:
 - **Notion:** the free plan works.
 - **Telegram:** free.
 - **Netlify:** personal volumes should fit within the included allowance, but check your plan.
-- **Claude:** billed per item. With Opus 5.5 at low effort, a typical link or screenshot should cost around 2 to 4p. Long PDFs cost more.
+- **Claude:**
+  - Batch mode is covered by your Claude plan and uses some of its usage allowance.
+  - Instant mode is billed per item. With Opus 5.5 at low effort, a typical link or screenshot should cost around 3 to 5p; with Haiku 5.5, a fraction of a penny. Long PDFs cost more.
 
 ## Privacy
 
 - Only your Telegram account can use the bot, and the webhook checks a secret that only Telegram knows.
 - The set-up page needs your `CAPTURE_SECRET`.
-- Shared pages and files are sent to Anthropic's API to be filed, and stored in your Notion workspace.
+- Shared pages and files are stored in your Notion workspace, and read by Claude to be filed: through the API in instant mode, or in your Claude Code task in batch mode.
+- In batch mode, the Notion secret is stored in the Capture cloud environment as a network secret. Your other Claude Code sessions can't use it.
 
 ## Developing
 

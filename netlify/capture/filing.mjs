@@ -1,13 +1,15 @@
-// Saves what was shared into Notion straight away, then files it with Claude: what it
-// is, which part of life it belongs to, and which collection it goes in.
+// Saves what was shared into Notion straight away, then files it: what it is, which part
+// of life it belongs to, and which collection it goes in. Instant filing asks the Claude
+// API; batch filing prepares the item and leaves the judgement to a scheduled Claude
+// Code task (see batch.mjs).
 import { fileItem as realFileItem } from "./ai.mjs";
 import { coordsFromUrl, extractUrls, fetchLink as realFetchLink } from "./link.mjs";
 import {
-  createCollection, createEntry, fileEntry, linkSession, listCollections, markFailed, readEntry,
+  createCollection, createEntry, fileEntry, linkSession, listCollections, markFailed, prepareEntry, readEntry,
   sessionFor, sessionItems, setCollection, unfinished, unsortedItems, updateCollection, upload, uploadBlock,
 } from "./notion.mjs";
 import { collectionGallery as realCollectionGallery } from "./views.mjs";
-import { sessionLabel } from "./config.mjs";
+import { config, sessionLabel } from "./config.mjs";
 
 let deps = {
   fileItem: realFileItem,
@@ -124,15 +126,23 @@ async function placeInCollection(entry, filed, collections, { page, file, cover 
   });
 }
 
+// Reads the shared link: its page details, or the file it points to.
+async function gather(entry) {
+  let page = null;
+  let fileData = entry.file;
+  if (entry.input.url) {
+    page = await deps.fetchLink(entry.input.url);
+    if (page.binary && !fileData) { fileData = { ...page.binary, name: entry.input.url }; page = { url: page.url }; }
+  }
+  return { page, fileData };
+}
+
+const placeFor = (entry, page) => entry.place ?? coordsFromUrl(entry.input.url ?? "") ?? (page?.url ? coordsFromUrl(page.url) : null);
+
 // Reads the link or file, asks Claude, and writes the result to Notion.
 export async function file(entry, { session = [] } = {}) {
   try {
-    let page = null;
-    let fileData = entry.file;
-    if (entry.input.url) {
-      page = await deps.fetchLink(entry.input.url);
-      if (page.binary && !fileData) { fileData = { ...page.binary, name: entry.input.url }; page = { url: page.url }; }
-    }
+    const { page, fileData } = await gather(entry);
     const [collections, unsorted] = await Promise.all([
       best(listCollections(), "Listing collections").then((x) => x ?? []),
       best(unsortedItems({ exclude: [entry.id] }), "Listing unsorted items").then((x) => x ?? []),
@@ -142,7 +152,7 @@ export async function file(entry, { session = [] } = {}) {
       page, file: fileData,
       context: { session, collections, unsorted },
     });
-    const place = entry.place ?? coordsFromUrl(entry.input.url ?? "") ?? (page?.url ? coordsFromUrl(page.url) : null);
+    const place = placeFor(entry, page);
     const cover = await coverFor(page, fileData);
     await fileEntry(entry.id, filed, {
       link: page?.url && page.url !== entry.input.url ? page.url : null,
@@ -159,6 +169,54 @@ export async function file(entry, { session = [] } = {}) {
   }
 }
 
+// The page details kept on an item for batch filing: what Claude would otherwise read
+// from the web. Notion takes 2,000 characters a paragraph, so long text is split.
+export function pageDetails(page) {
+  if (!page) return [];
+  const lines = [];
+  for (const [k, label] of [["siteName", "Site"], ["title", "Page title"], ["description", "Description"], ["type", "Page type"], ["published", "Published"]]) {
+    if (page[k]) lines.push(`${label}: ${page[k]}`);
+  }
+  if (page.price) lines.push(`Price: ${page.price} ${page.priceCurrency ?? ""}`.trim());
+  if (page.error) lines.push(`The page couldn’t be read: ${page.error}`);
+  const chunks = (label, value, max) => {
+    const s = String(value).slice(0, max);
+    for (let i = 0; i < s.length; i += 1900) lines.push(`${i ? "" : `${label}: `}${s.slice(i, i + 1900)}`);
+  };
+  if (page.jsonLd) chunks("Structured data", page.jsonLd, 3800);
+  if (page.text) chunks("Page text", page.text, 9500);
+  return lines;
+}
+
+// Batch filing: does everything that doesn't need Claude straight away, so the item
+// looks right in Notion until the scheduled task files it.
+export async function prepare(entry) {
+  try {
+    const { page, fileData } = await gather(entry).catch((e) => ({ page: { url: entry.input.url, error: e.message }, fileData: entry.file }));
+    const place = placeFor(entry, page);
+    await prepareEntry(entry.id, {
+      title: page?.title ?? null,
+      link: page?.url && page.url !== entry.input.url ? page.url : null,
+      cover: await coverFor(page, fileData),
+      place: place ? { lat: place.lat, lon: place.lon, name: place.name ?? null, address: place.address ?? null } : null,
+      details: pageDetails(page),
+    });
+    return { ok: true, waiting: true, title: page?.title ?? null };
+  } catch (e) {
+    console.error(`Preparing ${entry.id} failed:`, e);
+    return { ok: false, reason: e?.message || "something went wrong" };
+  }
+}
+
+// Batch filing: writes a filing Claude made elsewhere onto the item. `file` is the
+// item's image, if any, for a new collection's cover.
+export async function applyFiling(entry, filed, { collections, cover = null, file = null } = {}) {
+  await fileEntry(entry.id, filed);
+  const page = cover?.type === "external" ? { image: cover.external.url } : null;
+  const collection = await best(placeInCollection(entry, filed, collections, { page, file, cover: cover ? (page ? cover : { type: "file" }) : null }), "Collection");
+  return { ok: true, filed, collection };
+}
+
 // Files several entries, stopping before the function's time limit. Anything left is
 // picked up by the sweep.
 export async function fileAll(entries, { budgetMs = 22_000, concurrency = 3, session = [] } = {}) {
@@ -168,7 +226,7 @@ export async function fileAll(entries, { budgetMs = 22_000, concurrency = 3, ses
   const run = async () => {
     while (queue.length && Date.now() - started < budgetMs) {
       const e = queue.shift();
-      results.set(e.id, await file(e, { session }));
+      results.set(e.id, config.filing === "batch" ? await prepare(e) : await file(e, { session }));
     }
   };
   await Promise.all(Array.from({ length: concurrency }, run));
@@ -181,13 +239,16 @@ export async function fileLeftovers({ budgetMs = 22_000 } = {}) {
   let done = 0;
   for (const { id, createdTime } of await unfinished()) {
     if (Date.now() - started > budgetMs) break;
-    if (Date.now() - new Date(createdTime) > 864e5) { await markFailed(id, "it waited more than a day"); continue; }
+    const batch = config.filing === "batch";
+    if (!batch && Date.now() - new Date(createdTime) > 864e5) { await markFailed(id, "it waited more than a day"); continue; }
     const saved = await readEntry(id);
     let f = null;
     if (saved.file) f = { bytes: await deps.download(saved.file.src), mime: saved.file.mime, name: saved.file.name };
     const session = saved.session ? await best(sessionItems(saved.session, { exclude: [id] }), "Session lookup") ?? [] : [];
     const loc = saved.text?.match(/Location: (-?\d+(?:\.\d+)?), (-?\d+(?:\.\d+)?)/);
-    await file({ id, session: saved.session, place: loc ? { lat: Number(loc[1]), lon: Number(loc[2]) } : null, input: { text: saved.text, url: saved.url, forwardedFrom: saved.from }, file: f }, { session });
+    const entry = { id, session: saved.session, place: loc ? { lat: Number(loc[1]), lon: Number(loc[2]) } : null, input: { text: saved.text, url: saved.url, forwardedFrom: saved.from }, file: f };
+    if (batch) await prepare(entry);
+    else await file(entry, { session });
     done++;
   }
   return done;

@@ -90,7 +90,7 @@ export async function handleUpdate(update, later = (p) => p) {
   const text = [m.text ?? m.caption ?? "", ...hiddenUrls(m)].filter(Boolean).join("\n");
   if (!text && !f && !location) { await send(chatId, "This kind of message can’t be kept yet. Try a link, a photo, a file or some text."); return; }
 
-  const ack = await send(chatId, "Saved. Filing…", { reply_parameters: { message_id: m.message_id } });
+  const ack = await send(chatId, config.filing === "batch" ? "Saving…" : "Saved. Filing…", { reply_parameters: { message_id: m.message_id } });
   const edit = (body) => tg("editMessageText", { chat_id: chatId, message_id: ack.message_id, parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...body }).catch((e) => console.warn("Edit failed", e.message));
 
   await later((async () => {
@@ -110,14 +110,15 @@ export async function handleUpdate(update, later = (p) => p) {
 
     if (entries.length > 1) {
       const link = await databaseUrl().catch(() => null);
-      await edit({ text: `Saved ${entries.length} links to Notion. Filing them now.`, ...(link ? { reply_markup: { inline_keyboard: [[{ text: "Open in Notion", url: link }]] } } : {}) });
+      await edit({ text: `Saved ${entries.length} links to Notion. ${config.filing === "batch" ? "They’ll be filed in the next batch." : "Filing them now."}`, ...(link ? { reply_markup: { inline_keyboard: [[{ text: "Open in Notion", url: link }]] } } : {}) });
       await fileAll(entries, { session: await connectSession(entries) });
       return;
     }
     const [entry] = entries;
     const session = await connectSession(entries);
     const [result] = (await fileAll(entries, { session })).values();
-    if (result?.ok) await edit({ text: filedMessage(result.filed, result.collection), reply_markup: entryButtons(entry) });
+    if (result?.waiting) await edit({ text: `${result.title ? `<b>${esc(result.title)}</b>\n` : ""}Saved. It’ll be filed in the next batch.\n\n<i>Reply to add a note.</i>`, reply_markup: entryButtons(entry) });
+    else if (result?.ok) await edit({ text: filedMessage(result.filed, result.collection), reply_markup: entryButtons(entry) });
     else await edit({ text: result ? `Saved to Notion, but couldn’t file it: ${esc(result.reason)}.` : "Saved to Notion. Filing is taking a while; it’ll be done within a few minutes.", reply_markup: entryButtons(entry) });
   })());
 }

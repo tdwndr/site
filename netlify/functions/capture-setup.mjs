@@ -24,7 +24,11 @@ export default async (req) => {
   if (!allowed) return new Response("Add ?key= followed by your CAPTURE_SECRET to the address.", { status: 401 });
 
   const rows = [];
-  rows.push([Boolean(env("ANTHROPIC_API_KEY")), "Claude", env("ANTHROPIC_API_KEY") ? `Filing with <code>${esc(settings.model)}</code>.` : "Add <code>ANTHROPIC_API_KEY</code> in Netlify."]);
+  if (settings.filing === "batch") {
+    rows.push([true, "Filing", "Batch filing: items are saved straight away, then filed a few times a day by a scheduled Claude Code task. See <code>netlify/capture/BATCH.md</code>."]);
+  } else {
+    rows.push([true, "Filing", `Instant filing with <code>${esc(settings.model)}</code>.`]);
+  }
 
   let notionOk = false;
   let views = [];
