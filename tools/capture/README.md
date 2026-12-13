@@ -101,9 +101,12 @@ Set-up adds these views. If Notion refuses one, set-up says so and everything el
 | Items | Saved | A calendar of everything, on the day it was saved |
 | Items | To do | Next steps still open, soonest first |
 | Items | On offer | Open offers as cards, ending soonest first |
+| Items | To file | What's saved but not yet filed |
 | Items | To read | Unread “Read later” items |
 | Items | Receipts | A table of receipts with amounts |
 | Collections | Gallery | Collections as large cards, most recently added to first |
+| Your page | Briefing | At the very top, in a blue box: what to act on now, to-dos, offers, what's coming up, and what's new. Rebuilt after every batch and each morning. |
+| Your page | To file | At the top: what's waiting for the evening batch |
 | Your page | Overview | New this week, Collections, and Coming up |
 | Your page | Filing log | A page with a short recap of each filing run: what each item became, and anything not filed |
 

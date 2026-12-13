@@ -1,7 +1,7 @@
 // Messages that help use what's been saved: a nudge when something is on offer or due
 // soon, and a short weekly round-up. Nothing is sent when there's nothing to say.
-import { config, localDate } from "./config.mjs";
-import { actionableItems, addedSince, databaseUrl, markReminded, STATUS } from "./notion.mjs";
+import { config, localDate, sessionLabel } from "./config.mjs";
+import { actionableItems, addedSince, databaseUrl, markReminded, STATUS, waitingItems, writeBriefing } from "./notion.mjs";
 import { esc, send } from "./telegram.mjs";
 
 const DAY = 864e5;
@@ -74,4 +74,53 @@ export async function sendWeekly(now = new Date()) {
   const text = weeklyMessage({ added, collections, actionable }, localDate(now).iso, itemsLink);
   if (text) await send(config.ownerId, text);
   return Boolean(text);
+}
+
+// ---------- the briefing at the top of the Notion page ----------
+
+const t = (content, annotations) => ({ type: "text", text: { content }, ...(annotations ? { annotations } : {}) });
+const label = (s) => ({ type: "paragraph", paragraph: { rich_text: [t(s, { bold: true })] } });
+const bullet = (rich) => ({ type: "bulleted_list_item", bulleted_list_item: { rich_text: rich } });
+const pageLink = (item) => ({ type: "mention", mention: { type: "page", page: { id: item.id } } });
+
+function itemLine(item, today) {
+  const bits = [];
+  if (item.nextStep) bits.push(item.nextStep);
+  else if (item.offer) bits.push(item.offer);
+  if (item.due) bits.push(`${item.offer && !item.nextStep ? "ends" : "due"} ${when(item, today)}`);
+  return bullet([pageLink(item), ...(bits.length ? [t(`  ${bits.join(", ")}`)] : [])]);
+}
+
+// The most useful things to know on opening the page: what needs doing soon, what's on
+// offer, what's coming up, and what's new. Short, and nothing that isn't there.
+export function briefingBlocks({ actionable, added, collections, waiting }, today) {
+  const open = actionable.filter((i) => i.status !== STATUS.done && !(i.due && i.due < today));
+  const byDue = (a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999");
+  const urgent = open.filter((i) => i.due && i.due <= addDays(today, 3)).sort(byDue);
+  const todo = open.filter((i) => i.nextStep && !urgent.includes(i)).sort(byDue);
+  const offers = open.filter((i) => i.offer && !urgent.includes(i) && !todo.includes(i)).sort(byDue);
+  const coming = open.filter((i) => i.due && !urgent.includes(i) && !todo.includes(i) && !offers.includes(i) && i.due <= addDays(today, 14)).sort(byDue);
+  const blocks = [];
+  const section = (name, list, max = 5) => {
+    if (!list.length) return;
+    blocks.push(label(name), ...list.slice(0, max).map((i) => itemLine(i, today)));
+    if (list.length > max) blocks.push(bullet([t(`and ${list.length - max} more`, { color: "gray" })]));
+  };
+  section("Act now", urgent);
+  section("To do", todo);
+  section("On offer", offers);
+  section("Coming up", coming);
+  if (!blocks.length) blocks.push({ type: "paragraph", paragraph: { rich_text: [t("Nothing needs attention right now.")] } });
+  const week = [`${added.length} saved in the last 7 days`];
+  if (collections.length) week.push(`new collection${collections.length === 1 ? "" : "s"}: ${collections.map((c) => c.name).join(", ")}`);
+  if (waiting) week.push(`${waiting} waiting to be filed`);
+  blocks.push({ type: "paragraph", paragraph: { rich_text: [t(week.join(" · "), { color: "gray" })] } });
+  return blocks;
+}
+
+// Rebuilds the briefing. Run after each batch and every morning, so "tomorrow" stays true.
+export async function refreshBriefing(now = new Date()) {
+  const since = new Date(+now - 7 * DAY).toISOString();
+  const [{ items: added, collections }, actionable, waiting] = await Promise.all([addedSince(since), actionableItems(), waitingItems(100)]);
+  await writeBriefing(`updated ${sessionLabel(now)}`, briefingBlocks({ actionable, added, collections, waiting: waiting.length }, localDate(now).iso));
 }

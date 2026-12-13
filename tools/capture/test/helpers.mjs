@@ -85,6 +85,14 @@ export function fakeServices() {
   async function notionApi(method, path, body, query) {
     notion.calls.push({ method, path, body });
     let m;
+    if ((m = path.match(/^blocks\/([\w-]+)$/)) && method === "DELETE") {
+      const id = norm(m[1]);
+      for (const list of notion.blocks.values()) {
+        const i = list.findIndex((b) => b.id === id);
+        if (i >= 0) list.splice(i, 1);
+      }
+      return json({ id, archived: true });
+    }
     if ((m = path.match(/^blocks\/([\w-]+)\/children$/))) {
       const id = norm(m[1]);
       // Like Notion, uploaded files read back as temporary file URLs.
@@ -163,7 +171,9 @@ export function fakeServices() {
       if (body.create_database) {
         const parent = norm(body.create_database.parent.page_id);
         const list = notion.blocks.get(parent) ?? [];
-        list.push({ id: norm(randomUUID()), type: "child_database", child_database: { title: "" }, linked_view: id });
+        const after = body.create_database.position?.block_id;
+        const at = after ? list.findIndex((b) => b.id === norm(after)) + 1 : list.length;
+        list.splice(at, 0, { id: norm(randomUUID()), type: "child_database", child_database: { title: "" }, linked_view: id });
         notion.blocks.set(parent, list);
       }
       return json(notion.views.get(id));

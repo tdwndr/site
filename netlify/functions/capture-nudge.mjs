@@ -1,10 +1,13 @@
-// Every morning: a short Telegram message if something saved is on offer or due within
+// Every morning: rebuilds the briefing in Notion, and sends a short Telegram message if something saved is on offer or due within
 // three days. Sends nothing when there's nothing to say.
 import { config as settings } from "../../tools/capture/src/config.mjs";
-import { sendNudges } from "../../tools/capture/src/digest.mjs";
+import { refreshBriefing, sendNudges } from "../../tools/capture/src/digest.mjs";
 
 export default async () => {
-  if (!settings.notionToken || !settings.notionPageId || !settings.ownerId || !settings.telegramToken) return;
+  if (!settings.notionToken || !settings.notionPageId) return;
+  // The briefing on the Notion page is rebuilt every morning, so its dates stay right.
+  await refreshBriefing().catch((e) => console.warn("Couldn't update the briefing:", e.message));
+  if (!settings.ownerId || !settings.telegramToken) return;
   const n = await sendNudges();
   if (n) console.log(`Nudged about ${n} item(s).`);
 };

@@ -2,10 +2,10 @@
 // there's nothing to say.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { fakeServices, fakeFiling, fakeLink } from "./helpers.mjs";
+import { fakeServices, fakeFiling, fakeLink, PARENT } from "./helpers.mjs";
 import { ensureDatabases, fileEntry, createEntry } from "../src/notion.mjs";
 import { setFilingDepsForTests } from "../src/filing.mjs";
-import { pickNudges, sendNudges, sendWeekly, weeklyMessage } from "../src/digest.mjs";
+import { pickNudges, refreshBriefing, sendNudges, sendWeekly, weeklyMessage } from "../src/digest.mjs";
 
 let fakes;
 before(() => { fakes = fakeServices(); setFilingDepsForTests({ fileItem: fakeFiling(), fetchLink: fakeLink }); });
@@ -66,4 +66,23 @@ test("the weekly message says what was saved and what's worth acting on", async 
   assert.match(text, /<b>Coming up<\/b>\n• <a[^>]+>Gig tickets<\/a>: due tomorrow/);
   assert.match(text, /Open Items in Notion/);
   assert.equal(weeklyMessage({ added: [], collections: [], actionable: [] }, "2026-12-14"), null, "a quiet week sends nothing");
+});
+
+test("the briefing at the top of the page shows what matters, and is replaced each time", async () => {
+  fakes.notion.blocks.get(PARENT).push({ id: "x1", type: "paragraph", paragraph: { rich_text: [{ type: "text", text: { content: "Other content" } }] } });
+  await refreshBriefing(NOW);
+  await refreshBriefing(NOW);
+  const home = fakes.notion.blocks.get(PARENT);
+  const callouts = home.filter((b) => b.type === "callout");
+  assert.equal(callouts.length, 1);
+  assert.equal(home[0], callouts[0], "it sits at the top");
+  assert.equal(callouts[0].callout.color, "blue_background");
+  assert.match(callouts[0].callout.rich_text.map((r) => r.text.content).join(""), /^Briefing {2}updated Mon 14 Dec 2026, 08:00$/);
+  const lines = fakes.notion.blocks.get(callouts[0].id).map((b) => b[b.type].rich_text.map((r) => r.text?.content ?? `[${r.mention.page.id}]`).join(""));
+  const at = (label) => lines.indexOf(label);
+  assert.ok(at("Act now") >= 0 && at("To do") > at("Act now") && at("On offer") > at("To do"), lines.join("\n"));
+  assert.ok(lines.some((l) => /^\[\w+\]  Use code XMAS20 before it ends, due Wed 16 Dec$/.test(l)), lines.join("\n"));
+  assert.ok(lines.some((l) => /due tomorrow$/.test(l)));
+  assert.match(lines.at(-1), /^\d+ saved in the last 7 days/);
+  assert.ok(!lines.some((l) => /Old sale|Black Friday/.test(l)), "finished offers are left out");
 });
