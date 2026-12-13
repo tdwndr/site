@@ -28,3 +28,7 @@ export const esc = (s = "") => String(s).replace(/&/g, "&amp;").replace(/</g, "&
 export async function send(chatId, html, extra = {}) {
   return tg("sendMessage", { chat_id: chatId, text: html, parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...extra });
 }
+
+// A reaction on the person's message: the quiet way of saying it was saved.
+export const react = (chatId, messageId, emoji = "👍") =>
+  tg("setMessageReaction", { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] });

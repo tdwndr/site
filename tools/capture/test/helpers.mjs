@@ -6,6 +6,7 @@ process.env.TELEGRAM_BOT_TOKEN = "123:abc";
 process.env.TELEGRAM_OWNER_ID = "42";
 process.env.ANTHROPIC_API_KEY = "test";
 process.env.NOTION_TOKEN = "secret_test";
+process.env.CAPTURE_COMMENT_WAIT_MS = "0";
 process.env.NOTION_PAGE_ID = "https://www.notion.so/Inbox-0123456789abcdef0123456789abcdef";
 
 export const PARENT = "0123456789abcdef0123456789abcdef";
@@ -18,7 +19,7 @@ function matches(page, f) {
   if (!f) return true;
   if (f.and) return f.and.every((x) => matches(page, x));
   if (f.or) return f.or.some((x) => matches(page, x));
-  if (f.timestamp === "created_time") return !f.created_time.before || page.created_time < f.created_time.before;
+  if (f.timestamp === "created_time") return (!f.created_time.before || page.created_time < f.created_time.before) && (!f.created_time.on_or_after || page.created_time >= f.created_time.on_or_after);
   const v = page.properties[f.property];
   if (f.select) {
     const name = v?.select?.name ?? null;
@@ -28,7 +29,19 @@ function matches(page, f) {
   if (f.rich_text) {
     const s = plain(v);
     if ("equals" in f.rich_text) return s === f.rich_text.equals;
+    if ("starts_with" in f.rich_text) return s.startsWith(f.rich_text.starts_with);
     if (f.rich_text.is_not_empty) return s !== "";
+    if (f.rich_text.is_empty) return s === "";
+  }
+  if (f.date) {
+    const d = v?.date?.start ?? null;
+    if (f.date.is_not_empty) return Boolean(d);
+    if (f.date.is_empty) return !d;
+    if ("on_or_before" in f.date) return Boolean(d) && d.slice(0, 10) <= f.date.on_or_before;
+  }
+  if (f.url) {
+    if (f.url.is_not_empty) return Boolean(v?.url);
+    if (f.url.is_empty) return !v?.url;
   }
   if (f.relation) {
     const ids = (v?.relation ?? []).map((r) => norm(r.id));
@@ -79,7 +92,9 @@ export function fakeServices() {
       if (method === "GET") return json({ results: (notion.blocks.get(id) ?? []).map(asRead), has_more: false, next_cursor: null });
       const list = notion.blocks.get(id) ?? [];
       const added = body.children.map((b) => ({ id: norm(randomUUID()), ...structuredClone(b) }));
-      list.push(...added);
+      const pos = body.position;
+      const at = pos?.type === "start" ? 0 : pos?.type === "after_block" ? list.findIndex((b) => b.id === norm(pos.after_block.id)) + 1 : list.length;
+      list.splice(at, 0, ...added);
       for (const b of added) if (b[b.type]?.children) notion.blocks.set(b.id, b[b.type].children);
       notion.blocks.set(id, list);
       return json({ results: added });
@@ -112,7 +127,8 @@ export function fakeServices() {
       const id = norm(randomUUID());
       const pageObj = { id, url: `https://www.notion.so/${id}`, created_time: new Date().toISOString(), seq: notion.pages.size, properties: structuredClone(body.properties), parent: body.parent, cover: null };
       notion.pages.set(id, pageObj);
-      notion.blocks.set(id, structuredClone(body.children ?? []));
+      notion.blocks.set(id, structuredClone(body.children ?? []).map((b) => ({ id: norm(randomUUID()), ...b })));
+      if (body.parent.page_id) notion.blocks.get(norm(body.parent.page_id)).push({ id, type: "child_page", child_page: { title: body.properties.title.title[0].text.content } });
       return json(pageObj);
     }
     if ((m = path.match(/^pages\/([\w-]+)$/))) {
@@ -152,7 +168,10 @@ export function fakeServices() {
       }
       return json(notion.views.get(id));
     }
-    if ((m = path.match(/^views\/([\w-]+)$/))) return json(notion.views.get(norm(m[1])));
+    if ((m = path.match(/^views\/([\w-]+)$/))) {
+      if (method === "PATCH") Object.assign(notion.views.get(norm(m[1])), structuredClone(body));
+      return json(notion.views.get(norm(m[1])));
+    }
     return json({ object: "error", code: "invalid_request_url", message: `No fake for ${method} ${path}` }, 400);
   }
 
@@ -196,8 +215,10 @@ export const fakeFiling = (overrides = {}) => async ({ item, page, file, context
     title: page?.title ?? (file ? "Pret A Manger" : (text || "Note").slice(0, 40)),
     summary: "A test summary.",
     why: text.includes("for Sam") ? "Gift idea for Sam" : null,
+    guess: text.includes("for Sam") ? null : "Possibly something to come back to",
     tags: ["Testing", "testing"],
     due: null,
+    offer: null, nextStep: null,
     receipt: file ? { merchant: "Pret", total: 4.5, currency: "GBP", date: "2026-12-12", category: "food" } : null,
     place: null, event: null, product: null, keyText: null,
     ...overrides,

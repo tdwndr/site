@@ -57,6 +57,31 @@ function attrs(tag) {
 
 const clean = (s) => decodeEntities(s).replace(/\s+/g, " ").trim();
 
+// The first image in JSON-LD: "image" can be a string, an object or a list of either.
+function jsonLdImage(jsonLd) {
+  const m = jsonLd.match(/"image"\s*:\s*(\[\s*)?("([^"]+)"|\{[^}]*?"(?:url|contentUrl)"\s*:\s*"([^"]+)")/);
+  return m ? (m[3] ?? m[4]).replace(/\\\//g, "/") : null;
+}
+
+// The page's preview image, as an absolute https address. Shops on Shopify and sites
+// on Squarespace give it as http or without a scheme, which Notion won't show, so the
+// address is upgraded; nearly every image host serves https.
+function previewImage(meta, imageSrc, jsonLd, pageUrl) {
+  const candidates = [
+    meta["og:image:secure_url"], meta["og:image"], meta["og:image:url"], meta["twitter:image"], meta["twitter:image:src"],
+    meta.image, imageSrc, jsonLdImage(jsonLd),
+  ];
+  for (const c of candidates) {
+    if (!c || /^data:/i.test(c)) continue;
+    try {
+      const u = new URL(decodeEntities(c.trim()), pageUrl);
+      if (u.protocol === "http:") u.protocol = "https:";
+      if (u.protocol === "https:") return u.href;
+    } catch {}
+  }
+  return null;
+}
+
 export function parseHtml(html, url) {
   const meta = {};
   for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
@@ -65,8 +90,9 @@ export function parseHtml(html, url) {
     if (k && a.content && !(k in meta)) meta[k] = a.content.trim();
   }
   const titleTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
-  const canonical = [...html.matchAll(/<link\b[^>]*>/gi)].map((m) => attrs(m[0]))
-    .find((a) => (a.rel || "").toLowerCase() === "canonical")?.href;
+  const links = [...html.matchAll(/<link\b[^>]*>/gi)].map((m) => attrs(m[0]));
+  const rel = (name) => links.find((a) => (a.rel || "").toLowerCase().split(/\s+/).includes(name))?.href;
+  const canonical = rel("canonical");
 
   const jsonLd = [...html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)]
     .map((m) => m[1].trim()).join("\n").slice(0, 4000);
@@ -88,7 +114,7 @@ export function parseHtml(html, url) {
     description: clean(meta["og:description"] || meta.description || meta["twitter:description"] || "") || null,
     siteName: meta["og:site_name"] || null,
     type: meta["og:type"] || null,
-    image: meta["og:image"] || meta["twitter:image"] || null,
+    image: previewImage(meta, rel("image_src"), jsonLd, url),
     published: meta["article:published_time"] || null,
     price: meta["product:price:amount"] || meta["og:price:amount"] || null,
     priceCurrency: meta["product:price:currency"] || meta["og:price:currency"] || null,

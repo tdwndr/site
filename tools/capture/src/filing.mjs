@@ -5,8 +5,9 @@
 import { fileItem as realFileItem } from "./ai.mjs";
 import { cleanUrl, coordsFromUrl, extractUrls, fetchLink as realFetchLink, rawUrls } from "./link.mjs";
 import {
-  createCollection, createEntry, fileEntry, linkSession, listCollections, markFailed, prepareEntry, readEntry,
-  sessionFor, sessionItems, setCollection, unfinished, unsortedItems, updateCollection, upload, uploadBlock,
+  addComment, createCollection, createEntry, fileEntry, hasMedia, itemsFromMessages, linkSiblings, linksWithoutCover,
+  listCollections, markFailed, prepareEntry, readEntry, sessionFor, sessionItems, setCollection, setCover, STATUS,
+  telegramRef, trash, unfinished, unsortedItems, updateCollection, upload, uploadBlock,
 } from "./notion.mjs";
 import { collectionGallery as realCollectionGallery } from "./views.mjs";
 import { config, sessionLabel } from "./config.mjs";
@@ -37,12 +38,26 @@ export function splitShare(text = "") {
   return raw.map((u, i) => ({ text: paired ? words[i] : rest, url: cleanUrl(u) }));
 }
 
+// Where an item came from, in a word or two: the website, who forwarded it, or what
+// kind of thing was sent.
+export function sourceFor({ url = null, file = null, location = null, from = null }) {
+  if (from) return `Forwarded: ${from.split(",")[0]}`;
+  if (url) { try { return new URL(url).hostname.replace(/^(www|m)\./, ""); } catch {} }
+  if (file) {
+    const m = file.mime;
+    return m.startsWith("image/") ? "Photo" : m === "application/pdf" ? "PDF" : /voice/.test(file.name ?? "") ? "Voice note" : m.startsWith("audio/") ? "Audio" : m.startsWith("video/") ? "Video" : "File";
+  }
+  if (location) return "Location";
+  return "Note";
+}
+
 const working = (text, url, file) => (url ? url : text ? text.slice(0, 80) : file ? (file.mime.startsWith("image/") ? "Photo" : file.name || "File") : "Untitled");
 const best = (p, what) => p.catch((e) => { console.warn(`${what} failed:`, e.message); return null; });
 
 // Saves a message. Returns the Notion entries created, each with what's needed to file
-// it. `sentAt` is when it was sent; `from` says who it was forwarded from.
-export async function save({ text = "", file = null, location = null, from = null, sentAt = new Date() }) {
+// it. `sentAt` is when it was sent; `from` says who it was forwarded from; `messageId`
+// is the Telegram message it came in.
+export async function save({ text = "", file = null, location = null, from = null, sentAt = new Date(), messageId = null }) {
   let place = null;
   if (location) {
     text = [text, location.name, location.address, `Location: ${location.lat}, ${location.lng}`].filter(Boolean).join("\n");
@@ -63,20 +78,62 @@ export async function save({ text = "", file = null, location = null, from = nul
   // A few at a time: Notion allows about three requests a second.
   for (let i = 0; i < parts.length; i += 3) {
     entries.push(...(await Promise.all(parts.slice(i, i + 3).map(async (p) => {
-      const page = await createEntry({ title: working(p.text, p.url, file), text: p.text, url: p.url, fileBlock, from, sentAt, session });
+      const page = await createEntry({ title: working(p.text, p.url, file), text: p.text, url: p.url, fileBlock, from, sentAt, session, telegram: messageId ? telegramRef(messageId, sentAt) : null, source: sourceFor({ url: p.url, file, location, from }) });
       return { ...page, session, place, input: { text: p.text || null, url: p.url, forwardedFrom: from, sent: sessionLabel(sentAt) }, file };
     }))));
   }
   return entries;
 }
 
-// Cross-links the new entries with what else was sent in the same session, and returns
-// those earlier items so filing can use them as context.
+// Links entries that came in one share, and returns what else was sent in the same
+// session, which filing gets as loose context (it's often unrelated).
 export async function connectSession(entries) {
   if (!entries.length) return [];
-  const earlier = await best(sessionItems(entries[0].session, { exclude: entries.map((e) => e.id) }), "Session lookup") ?? [];
-  if (earlier.length || entries.length > 1) await best(linkSession(entries.map((e) => e.id), earlier), "Session links");
-  return earlier;
+  if (entries.length > 1) await best(linkSiblings(entries.map((e) => e.id)), "Linking a share");
+  return await best(sessionItems(entries[0].session, { exclude: entries.map((e) => e.id) }), "Session lookup") ?? [];
+}
+
+// ---------- comments ----------
+
+// Sharing a link or photo to Telegram with a comment sends two messages, one straight
+// after the other: the share and the comment. So a comment is a text-only message next
+// to a share (adjacent message IDs, sent within a few seconds), and it belongs to that
+// share rather than being an item of its own.
+const COMMENT_WINDOW_MS = 10_000;
+const near = (a, b) => a && b && Math.abs(+a - +b) <= COMMENT_WINDOW_MS;
+const neighbours = (messageId, sentAt) => itemsFromMessages([messageId - 1, messageId + 1])
+  .then((found) => found.filter((x) => near(x.sentAt, sentAt)));
+
+// A message that could be a comment: text only, written by the person, no link.
+export const couldBeComment = ({ text = "", file, location, from }) => Boolean(text.trim()) && !file && !location && !from && rawUrls(text).length === 0;
+
+// Adds a comment to the share next to it. Returns the items it was added to (none if
+// it wasn't sent with a share).
+export async function attachComment(comment, { messageId, sentAt }) {
+  if (!messageId) return [];
+  const found = [];
+  for (const x of await neighbours(messageId, sentAt)) {
+    if (x.link || x.from || await hasMedia(x.id)) found.push(x);
+  }
+  // A share of several links is several items from one message: the comment is about all of them.
+  const shareId = found.find((x) => x.messageId === messageId - 1)?.messageId ?? found[0]?.messageId;
+  const targets = found.filter((x) => x.messageId === shareId);
+  for (const t of targets) await addComment(t.id, comment.trim());
+  return targets;
+}
+
+// The other order: the comment was saved as a note before its share arrived. Moves it
+// onto the share's entries and removes the note.
+export async function absorbComment(entries, { messageId, sentAt }) {
+  if (!messageId || !entries.length) return null;
+  for (const x of await neighbours(messageId, sentAt)) {
+    const isNote = !x.link && !x.from && x.message && couldBeComment({ text: x.message }) && x.status !== STATUS.done;
+    if (!isNote || await hasMedia(x.id)) continue;
+    for (const e of entries) await addComment(e.id, x.message.trim());
+    await trash(x.id);
+    return x.message;
+  }
+  return null;
 }
 
 // Collections are created one at a time, so two items filed at once can't both make
@@ -239,6 +296,21 @@ export async function fileAll(entries, { budgetMs = 22_000, concurrency = 3, ses
   return results;
 }
 
+// Finds preview images for linked items that have none, for example ones saved before
+// http images were upgraded. Stops before the time limit.
+export async function fillMissingCovers({ budgetMs = 15_000 } = {}) {
+  const started = Date.now();
+  let checked = 0, added = 0;
+  for (const { id, link } of await linksWithoutCover()) {
+    if (Date.now() - started > budgetMs) break;
+    checked++;
+    const page = await best(deps.fetchLink(link), "Reading a link");
+    const cover = page && !page.error ? await coverFor(page, null) : null;
+    if (cover && await best(setCover(id, cover), "Setting a cover") !== null) added++;
+  }
+  return { checked, added };
+}
+
 // For the sweep: rebuilds an entry from Notion and files it.
 export async function fileLeftovers({ budgetMs = 22_000 } = {}) {
   const started = Date.now();
@@ -252,7 +324,7 @@ export async function fileLeftovers({ budgetMs = 22_000 } = {}) {
     if (saved.file) f = { bytes: await deps.download(saved.file.src), mime: saved.file.mime, name: saved.file.name };
     const session = saved.session ? await best(sessionItems(saved.session, { exclude: [id] }), "Session lookup") ?? [] : [];
     const loc = saved.text?.match(/Location: (-?\d+(?:\.\d+)?), (-?\d+(?:\.\d+)?)/);
-    const entry = { id, session: saved.session, place: loc ? { lat: Number(loc[1]), lon: Number(loc[2]) } : null, input: { text: saved.text, url: saved.url, forwardedFrom: saved.from }, file: f };
+    const entry = { id, session: saved.session, place: loc ? { lat: Number(loc[1]), lon: Number(loc[2]) } : null, input: { text: saved.text, url: saved.url, forwardedFrom: saved.from, comment: saved.comment }, file: f };
     if (batch) await prepare(entry);
     else await file(entry, { session });
     done++;

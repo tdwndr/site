@@ -1,10 +1,11 @@
 // One-time set-up. Open /tools/capture/setup?key=<CAPTURE_SECRET> in a browser: it checks
 // the settings, creates the Items and Collections databases and their views in Notion,
-// and connects the Telegram bot. Safe to run again.
+// connects the Telegram bot, and looks again for missing preview images. Safe to run again.
 import { config as settings, env, isSecret, webhookSecret } from "../../tools/capture/src/config.mjs";
 import { databaseUrl, ensureDatabases } from "../../tools/capture/src/notion.mjs";
 import { ensureViews } from "../../tools/capture/src/views.mjs";
 import { tg } from "../../tools/capture/src/telegram.mjs";
+import { fillMissingCovers } from "../../tools/capture/src/filing.mjs";
 
 const esc = (s = "") => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -41,6 +42,9 @@ export default async (req) => {
       const { notes } = await ensureDatabases();
       rows.push([true, "Notion", `Items and Collections are ready: <a href="${esc(link)}">open Items in Notion</a>.${notes.length ? `<br>${notes.map(esc).join("<br>")}` : ""}`]);
       views = await ensureViews().catch((e) => [[false, "Views", e.message]]);
+      // Preview images missed earlier, found again. Nice to have, like the views.
+      const covers = await fillMissingCovers({ budgetMs: 12_000 }).catch(() => null);
+      if (covers?.added) views.push([true, "Covers", `Found ${covers.added} preview image${covers.added === 1 ? "" : "s"} that were missing.`]);
     } catch (e) {
       rows.push([false, "Notion", `Couldn’t reach your page: ${esc(e.message)}. Check the page is connected to your integration (••• menu → Connections).`]);
     }
@@ -66,7 +70,7 @@ export default async (req) => {
 
   // Views are nice to have: list them, but they don't block "Ready".
   const ready = rows.every(([good]) => good) && notionOk && botOk;
-  return page([...rows, ...views.map(([good, label, detail]) => [good, label, good ? "Added." : `${esc(detail)}. Capture still works; you can add this view by hand in Notion.`])], ready);
+  return page([...rows, ...views.map(([good, label, detail]) => [good, label, good ? (detail ?? "Added.") : `${esc(detail)}. Capture still works; you can add this view by hand in Notion.`])], ready);
 };
 
 export const config = { path: "/tools/capture/setup", method: "GET" };

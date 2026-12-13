@@ -17,8 +17,14 @@ export const Filing = z.object({
   title: z.string(),
   summary: z.string(),
   why: z.string().nullable(),
+  guess: z.string().nullable(),
   tags: z.array(z.string()),
   due: z.string().nullable(),
+  offer: z.object({
+    summary: z.string(),
+    ends: z.string().nullable(),
+  }).nullable(),
+  nextStep: z.string().nullable(),
   receipt: z.object({
     merchant: z.string().nullable(),
     total: z.number().nullable(),
@@ -53,7 +59,7 @@ ${KINDS.map((k) => `- ${k}: ${{
   read: "articles, essays, threads and anything to read later",
   watch: "videos, films, TV, talks",
   listen: "podcasts, albums, songs, audiobooks",
-  buy: "products, wishlist items, gift ideas, things to compare before buying",
+  wishlist: "products and things they like or might want one day: wish list items, gift ideas, things to compare. Saving a product doesn't mean they plan to buy it; it's a todo only if their words say they need to get it",
   receipt: "receipts, invoices, order confirmations and bills (anything showing money already spent)",
   place: "restaurants, bars, shops, hotels, places to visit",
   recipe: "recipes and food to cook",
@@ -75,14 +81,20 @@ Collections group items around a lasting theme: a project, a trip, someone they'
 - Names are short and specific, in sentence case: "Lisbon trip", "Kitchen renovation", "Gifts for Sam", "Type design".
 - collection.summary: for "existing" or "new", one or two sentences describing what the collection holds now, including this item. Otherwise null.
 - alsoBelong: only with "new", the ids of recent unsorted items that belong in the new collection. Otherwise an empty list.
-- Items sent in the same session were sent together, minutes apart. They often share a purpose, so use them as context, but don't force them into the same collection.
+- Items "sent with" this one came in the same share, so they share its purpose and its comment.
+- Items sent in the same session were only sent within minutes of it. They are often unrelated: treat them as weak context, and never let them override the item's own comment or content.
+
+Their comment, when there is one, is what they wrote when sharing the item. It is the best clue to why they kept it: use it for why, tags and the collection.
 
 Write in plain British English, calm and specific. No emoji, no hype.
 - title: what it is, at most 70 characters. Prefer the real name of the article, product, place or merchant over a description.
 - summary: one or two sentences saying what it is and what is useful about it. For articles, the main point. For screenshots, what the screenshot shows.
-- why: if their own words (caption or note) say why it was saved, restate that in a few words, for example "Gift idea for Sam". Otherwise null. Never guess a reason.
+- why: if their own words (comment, caption or note) say why it was saved, restate that in a few words, for example "Gift idea for Sam". Otherwise null. Never guess a reason here.
+- guess: only when why is null, a brief guess at why they might have kept it, at most 12 words, based on the item and what else they save, for example "Possibly a reference for their own site's typography". It is always shown labelled as a guess, so write it tentatively. Null when why is set or there's nothing reasonable to guess.
 - tags: one to four short lowercase tags that help find it again (topics, people, projects). No tag that just repeats the kind.
 - due: a date as YYYY-MM-DD only when they asked to be reminded or the item has a clear deadline or event date. Resolve words like "Friday" against today's date. Otherwise null.
+- offer: when the item or its page shows something time-limited or worth acting on soon: a discount, sale price, discount code, limited edition or restock, early-bird or closing date, tickets going on sale. summary says what it is in a few words, with the figures shown ("20% off with code XMAS20", "£40.99, down from £55"). ends is YYYY-MM-DD only when the page states an end date. Otherwise offer is null. Never assume an offer that isn't shown.
+- nextStep: when the item needs something done to be useful, the one concrete action, phrased as a short task starting with a verb: "Book a table before Friday", "Use code XMAS20 before it ends", "Renew the passport". Only when there's a real action; most items have none, so null. Wanting something isn't a task: a wish list item only gets a next step if there's a reason to act now, such as an offer ending.
 - receipt: fill only for kind receipt. total is a number without currency symbols; currency is an ISO code such as GBP.
 - place, event, product: fill when the item is one of those, otherwise null.
 - keyText: for screenshots and photos of text, the few lines worth keeping verbatim (a code, a quote, an address, a booking reference). Otherwise null.

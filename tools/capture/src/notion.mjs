@@ -12,7 +12,7 @@ export const COLLECTION_STATUS = { active: "Active", retired: "Retired" };
 // Messages sent within this long of the last one belong to the same session.
 export const SESSION_GAP_MS = 10 * 60_000;
 
-const KIND_COLOURS = { read: "blue", watch: "purple", listen: "pink", buy: "orange", receipt: "green", place: "brown", recipe: "yellow", event: "red", todo: "red", idea: "yellow", reference: "gray", note: "default" };
+const KIND_COLOURS = { read: "blue", watch: "purple", listen: "pink", wishlist: "orange", receipt: "green", place: "brown", recipe: "yellow", event: "red", todo: "red", idea: "yellow", reference: "gray", note: "default" };
 const AREA_OPTIONS = { select: { options: [{ name: AREAS.personal, color: "blue" }, { name: AREAS.work, color: "orange" }] } };
 
 export const COLLECTION_PROPERTIES = {
@@ -32,15 +32,27 @@ export const ITEM_PROPERTIES = {
   Area: AREA_OPTIONS,
   Summary: { rich_text: {} },
   Why: { rich_text: {} },
+  // A guess at why it was kept, when their own words don't say. Always labelled a guess.
+  "Why (guess)": { rich_text: {} },
   Tags: { multi_select: { options: [] } },
   Link: { url: {} },
   Due: { date: {} },
+  Offer: { rich_text: {} },
+  "Next step": { rich_text: {} },
+  // When an item was last mentioned in a Telegram nudge, so each is mentioned sparingly.
+  Reminded: { date: {} },
   Amount: { number: { format: "number_with_commas" } },
   Currency: { select: { options: [] } },
   Sent: { date: {} },
   Message: { rich_text: {} },
+  Comment: { rich_text: {} },
   From: { rich_text: {} },
+  // Where it came from: the website, who forwarded it, or a photo, file or note.
+  Source: { rich_text: {} },
   Session: { rich_text: {} },
+  // Which Telegram message it came from, and when to the second (Notion keeps dates to
+  // the minute): "1234@1765657080". Ties a comment to its share and a reply to its item.
+  "Telegram message": { rich_text: {} },
 };
 
 // Added separately, so a workspace that refuses one of them still gets everything else.
@@ -193,22 +205,67 @@ export async function sessionItems(label, { exclude = [] } = {}) {
   return res.results.filter((p) => !p.in_trash && !skip.has(p.id.replace(/-/g, ""))).map(brief);
 }
 
-// Links new items to what else was sent in the same session, both ways.
-export async function linkSession(newIds, earlier) {
+export const SENT_WITH = "Sent with ";
+
+// Links items that came in one share (a message with several links), so each page
+// shows the others. Items merely sent in the same session aren't linked.
+export async function linkSiblings(ids) {
   const n = notion();
-  const line = (ids) => ({ type: "paragraph", paragraph: { rich_text: [...text("Sent with "), ...ids.slice(0, 20).flatMap((id, i) => (i ? [...text(", "), mention(id)] : [mention(id)]))] } });
-  const earlierIds = earlier.map((e) => e.id);
-  for (const id of newIds) {
-    const others = [...earlierIds, ...newIds.filter((x) => x !== id)];
+  const line = (others) => ({ type: "paragraph", paragraph: { rich_text: [...text(SENT_WITH), ...others.slice(0, 20).flatMap((id, i) => (i ? [...text(", "), mention(id)] : [mention(id)]))] } });
+  for (const id of ids) {
+    const others = ids.filter((x) => x !== id);
     if (others.length) await n.blocks.children.append({ block_id: id, children: [line(others)] });
   }
-  for (const id of earlierIds.slice(-10)) await n.blocks.children.append({ block_id: id, children: [line(newIds)] });
+}
+
+// ---------- Telegram messages ----------
+
+export const telegramRef = (messageId, sentAt) => `${messageId}@${Math.floor(+sentAt / 1000)}`;
+const parseRef = (s) => {
+  const m = /^(\d+)@(\d+)$/.exec(s ?? "");
+  return m ? { messageId: Number(m[1]), sentAt: new Date(Number(m[2]) * 1000) } : null;
+};
+
+// Items saved from the given Telegram messages.
+export async function itemsFromMessages(messageIds) {
+  if (!messageIds.length) return [];
+  const { items } = await ensureDatabases();
+  if (!items.properties["Telegram message"]) return [];
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { or: messageIds.map((id) => ({ property: "Telegram message", rich_text: { starts_with: `${id}@` } })) },
+    page_size: 50,
+  });
+  return res.results.filter((p) => !p.in_trash).map((p) => ({
+    id: p.id.replace(/-/g, ""),
+    ...parseRef(plain(p.properties["Telegram message"])),
+    link: p.properties.Link?.url ?? null,
+    from: plain(p.properties.From) || null,
+    message: plain(p.properties.Message) || null,
+    comment: plain(p.properties.Comment) || null,
+    status: p.properties.Status?.select?.name ?? null,
+  }));
+}
+
+// Adds the person's own words, sent alongside a share, to the item.
+export async function addComment(pageId, comment) {
+  const n = notion();
+  const page = await n.pages.retrieve({ page_id: pageId });
+  const current = plain(page.properties.Comment);
+  if (current.includes(comment)) return;
+  await n.pages.update({ page_id: pageId, properties: { Comment: { rich_text: text(current ? `${current}\n${comment}` : comment) } } });
+}
+
+// True if the item holds a photo or file.
+export async function hasMedia(pageId) {
+  const { results } = await notion().blocks.children.list({ block_id: pageId, page_size: 10 });
+  return results.some((b) => ["image", "pdf", "file", "audio", "video"].includes(b.type) || b.type === "callout");
 }
 
 // ---------- items ----------
 
 // Saves what was shared straight away, before it's filed, so nothing can be lost.
-export async function createEntry({ title, text: sent, url, fileBlock, from, sentAt, session }) {
+export async function createEntry({ title, text: sent, url, fileBlock, from, sentAt, session, telegram = null, source = null }) {
   const { items } = await ensureDatabases();
   const children = [];
   if (fileBlock) children.push(fileBlock);
@@ -224,6 +281,8 @@ export async function createEntry({ title, text: sent, url, fileBlock, from, sen
       ...(sent ? { Message: { rich_text: text(sent) } } : {}),
       ...(from ? { From: { rich_text: text(from) } } : {}),
       ...(url ? { Link: { url } } : {}),
+      ...(source && items.properties.Source ? { Source: { rich_text: text(source) } } : {}),
+      ...(telegram && items.properties["Telegram message"] ? { "Telegram message": { rich_text: text(telegram) } } : {}),
     },
     children,
   });
@@ -258,6 +317,8 @@ export async function readEntry(pageId) {
     notes: results.filter((b) => b.type === "paragraph").map((b) => plain({ rich_text: b.paragraph.rich_text })).filter((t) => t.startsWith("Note: ")).map((t) => t.slice(6)),
     place: p.Place?.place ?? null,
     cover: page.cover ?? null,
+    comment: plain(p.Comment) || null,
+    telegram: parseRef(plain(p["Telegram message"])),
     text: plain(p.Message) || (quote ? quote.quote.rich_text.map((t) => t.plain_text ?? t.text?.content).join("") : null),
     url: p.Link?.url ?? null,
     from: plain(p.From) || null,
@@ -284,6 +345,7 @@ export async function fileEntry(pageId, f, { link = null, cover = null, place = 
   const { items } = await ensureDatabases();
   const amount = f.receipt?.total ?? f.product?.price ?? null;
   const currency = f.receipt?.currency ?? f.product?.currency ?? null;
+  const due = [f.due, f.offer?.ends].find((d) => /^\d{4}-\d{2}-\d{2}$/.test(d ?? "")) ?? null;
   const properties = {
     Name: { title: text(f.title, 200) },
     Status: { select: { name: STATUS.inbox } },
@@ -291,8 +353,12 @@ export async function fileEntry(pageId, f, { link = null, cover = null, place = 
     Area: { select: { name: AREAS[f.area] ?? AREAS.personal } },
     Summary: { rich_text: text(f.summary) },
     Why: { rich_text: f.why ? text(f.why) : [] },
+    ...(items.properties["Why (guess)"] ? { "Why (guess)": { rich_text: f.guess && !f.why ? text(f.guess) : [] } } : {}),
     Tags: { multi_select: [...new Set((f.tags ?? []).map((t) => t.toLowerCase().replace(/,/g, " ").trim()).filter(Boolean))].slice(0, 6).map((name) => ({ name })) },
-    Due: { date: /^\d{4}-\d{2}-\d{2}$/.test(f.due ?? "") ? { start: f.due } : null },
+    // An offer's end date goes on the calendar too, so it isn't missed.
+    Due: { date: due ? { start: due } : null },
+    ...(items.properties.Offer ? { Offer: { rich_text: f.offer?.summary ? text(f.offer.summary) : [] } } : {}),
+    ...(items.properties["Next step"] ? { "Next step": { rich_text: f.nextStep ? text(f.nextStep) : [] } } : {}),
     Amount: { number: typeof amount === "number" ? amount : null },
     Currency: { select: currency ? { name: currency.toUpperCase().slice(0, 10) } : null },
     ...(link ? { Link: { url: link } } : {}),
@@ -300,8 +366,11 @@ export async function fileEntry(pageId, f, { link = null, cover = null, place = 
     ...(place && items.properties.Place ? { Place: { place: place } } : {}),
   };
   await n.pages.update({ page_id: pageId, properties, ...(cover ? { cover } : {}) });
+  // Refiling an item doesn't repeat details it already shows.
+  const shown = new Set((await n.blocks.children.list({ block_id: pageId, page_size: 100 })).results.map((b) => plain({ rich_text: b[b.type]?.rich_text })));
   const children = [];
-  const lines = facts(f);
+  const lines = facts(f).filter((l) => !shown.has(l));
+  if (f.keyText && shown.has(f.keyText.slice(0, 2000))) f = { ...f, keyText: null };
   if (lines.length) children.push(...lines.map((l) => ({ type: "bulleted_list_item", bulleted_list_item: { rich_text: text(l) } })));
   if (f.keyText) children.push({ type: "code", code: { language: "plain text", rich_text: text(f.keyText) } });
   if (children.length) await n.blocks.children.append({ block_id: pageId, children });
@@ -452,3 +521,105 @@ export async function updateCollection(id, { summary, cover } = {}) {
 }
 
 export { plain };
+
+// ---------- covers ----------
+
+// Recent items with a link but no cover, so a missed preview image can be found again.
+export async function linksWithoutCover(limit = 100) {
+  const { items } = await ensureDatabases();
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { property: "Link", url: { is_not_empty: true } },
+    sorts: [{ timestamp: "created_time", direction: "descending" }],
+    page_size: limit,
+  });
+  return res.results.filter((p) => !p.in_trash && !p.cover).map((p) => ({ id: p.id.replace(/-/g, ""), link: p.properties.Link.url }));
+}
+
+export const setCover = (pageId, cover) => notion().pages.update({ page_id: pageId, cover });
+
+// ---------- filing log ----------
+
+export const LOG_TITLE = "Filing log";
+const LOG_INTRO = "What each filing run changed, newest first.";
+
+// The "Filing log" page inside the shared page, made on first use.
+async function logPage() {
+  const n = notion();
+  let cursor;
+  do {
+    const res = await n.blocks.children.list({ block_id: config.notionPageId, start_cursor: cursor, page_size: 100 });
+    const found = res.results.find((b) => b.type === "child_page" && b.child_page.title === LOG_TITLE);
+    if (found) return found.id;
+    cursor = res.has_more ? res.next_cursor : undefined;
+  } while (cursor);
+  const page = await n.pages.create({
+    parent: { type: "page_id", page_id: config.notionPageId },
+    properties: { title: { title: text(LOG_TITLE) } },
+    children: [para(LOG_INTRO)],
+  });
+  return page.id;
+}
+
+// Adds a short recap of one run to the top of the log. Each line is a list of rich
+// text pieces: strings, or { mention: pageId }.
+export async function logRun(heading, lines) {
+  const n = notion();
+  const id = await logPage();
+  const first = (await n.blocks.children.list({ block_id: id, page_size: 1 })).results[0];
+  const rich = (parts) => parts.flatMap((x) => (typeof x === "string" ? text(x) : [mention(x.mention)]));
+  await n.blocks.children.append({
+    block_id: id,
+    position: first && plain({ rich_text: first.paragraph?.rich_text }) === LOG_INTRO ? { type: "after_block", after_block: { id: first.id } } : { type: "start" },
+    children: [
+      { type: "heading_3", heading_3: { rich_text: text(heading) } },
+      ...lines.slice(0, 90).map((l) => ({ type: "bulleted_list_item", bulleted_list_item: { rich_text: rich(l) } })),
+    ],
+  });
+}
+
+// ---------- for nudges and the weekly message ----------
+
+const summaryOf = (p) => ({
+  id: p.id.replace(/-/g, ""),
+  url: p.url,
+  title: plain(p.properties.Name),
+  category: p.properties.Category?.select?.name ?? null,
+  status: p.properties.Status?.select?.name ?? null,
+  offer: plain(p.properties.Offer) || null,
+  nextStep: plain(p.properties["Next step"]) || null,
+  due: p.properties.Due?.date?.start?.slice(0, 10) ?? null,
+  reminded: p.properties.Reminded?.date?.start?.slice(0, 10) ?? null,
+  created: p.created_time,
+});
+
+// Open items with an offer, a next step or a date: the things worth acting on.
+export async function actionableItems() {
+  const { items } = await ensureDatabases();
+  const p = items.properties;
+  const any = [["Offer", { rich_text: { is_not_empty: true } }], ["Next step", { rich_text: { is_not_empty: true } }], ["Due", { date: { is_not_empty: true } }]]
+    .filter(([name]) => p[name]).map(([property, f]) => ({ property, ...f }));
+  if (!any.length) return [];
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { and: [{ property: "Status", select: { does_not_equal: STATUS.done } }, { or: any }] },
+    page_size: 100,
+  });
+  return res.results.filter((x) => !x.in_trash).map(summaryOf);
+}
+
+// Items and collections added since a time.
+export async function addedSince(iso) {
+  const { items, collections } = await ensureDatabases();
+  const since = { timestamp: "created_time", created_time: { on_or_after: iso } };
+  const [i, c] = await Promise.all([
+    notion().dataSources.query({ data_source_id: items.ds, filter: since, page_size: 100 }),
+    notion().dataSources.query({ data_source_id: collections.ds, filter: since, page_size: 100 }),
+  ]);
+  return {
+    items: i.results.filter((x) => !x.in_trash).map(summaryOf),
+    collections: c.results.filter((x) => !x.in_trash).map((x) => ({ id: x.id.replace(/-/g, ""), url: x.url, name: plain(x.properties.Name) })),
+  };
+}
+
+export const markReminded = (pageId, isoDate) => notion().pages.update({ page_id: pageId, properties: { Reminded: { date: { start: isoDate } } } });

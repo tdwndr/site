@@ -33,6 +33,7 @@ export function buildContent({ item, page, file, today, context = {} }) {
   const i = item.input ?? {};
   if (i.sent) lines.push(`Sent: ${i.sent}`);
   if (i.text) lines.push(`\nTheir message:\n"""${i.text}"""`);
+  if (i.comment) lines.push(`\nTheir comment, sent with it:\n"""${i.comment}"""`);
   if (i.forwardedFrom) lines.push(`Forwarded from: ${i.forwardedFrom}`);
   if (i.title) lines.push(`Title given when shared: ${i.title}`);
   if (i.location) lines.push(`A location was shared: ${JSON.stringify(i.location)}`);
@@ -48,7 +49,7 @@ export function buildContent({ item, page, file, today, context = {} }) {
     if (page.text) lines.push(`Page text:\n"""${page.text}"""`);
   }
   const { session = [], collections = [], unsorted = [] } = context;
-  if (session.length) lines.push(`\nSent in the same session:\n${session.map((s) => `- ${s.title}${s.summary ? `: ${s.summary}` : ""}`).join("\n")}`);
+  if (session.length) lines.push(`\nSent in the same session (minutes apart, often unrelated):\n${session.map((s) => `- ${s.title}${s.summary ? `: ${s.summary}` : ""}`).join("\n")}`);
   lines.push(collections.length
     ? `\nExisting collections:\n${collections.map((c) => `- id ${c.id}: ${c.name} (${c.area}${c.count != null ? `, ${c.count} items` : ""})${c.summary ? `. ${c.summary}` : ""}`).join("\n")}`
     : "\nThere are no collections yet.");
