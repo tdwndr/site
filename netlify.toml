@@ -3,3 +3,8 @@
   # command left over in the Netlify UI settings.
   command = "echo 'static site, no build step'"
   publish = "."
+
+# Capture: a Telegram bot that files what I share into Notion. Its functions are in
+# netlify/functions; everything else is in tools/capture. See tools/capture/README.md.
+[functions]
+  directory = "netlify/functions"
