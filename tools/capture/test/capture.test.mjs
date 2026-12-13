@@ -6,7 +6,7 @@ import { resetNotionForTests, STATUS, ITEMS, COLLECTIONS } from "../src/notion.m
 import { setFilingDepsForTests, splitShare, fileLeftovers } from "../src/filing.mjs";
 import { parseHtml, extractUrls, decodeEntities, coordsFromUrl, cleanUrl } from "../src/link.mjs";
 import { buildContent } from "../src/ai.mjs";
-import { filedMessage, entryButtons, entryFromMessage } from "../src/format.mjs";
+import { entryFromMessage } from "../src/format.mjs";
 import telegram from "../../../netlify/functions/capture-telegram.mjs";
 import setup from "../../../netlify/functions/capture-setup.mjs";
 
@@ -87,14 +87,29 @@ test("Claude is given the image, the owner's words and the page", () => {
   for (const s of ["Saturday 2026-12-12", "for Sam", "Jumper", "Lovely jumper"]) assert.ok(content.at(-1).text.includes(s), s);
 });
 
-test("the filed message escapes HTML, and its buttons carry the Notion page", () => {
-  const msg = filedMessage({ kind: "receipt", title: "<Pret>", summary: "Lunch", tags: ["food"], receipt: { total: 4.5, currency: "GBP", merchant: "Pret" } });
-  assert.match(msg, /&lt;Pret&gt;/);
-  assert.match(msg, /£4\.50 at Pret/);
-  const entry = { id: "0123abcd-0123-abcd-0123-abcdef012345", url: "https://www.notion.so/x" };
-  const back = entryFromMessage({ reply_markup: entryButtons(entry) });
+// Replies from earlier versions carried buttons; they still lead back to the item.
+const oldButtons = (id, url = "https://www.notion.so/x") => ({ inline_keyboard: [[{ text: "Mark done", callback_data: `d:${id}` }, { text: "Delete", callback_data: `x:${id}` }], [{ text: "Open in Notion", url }]] });
+
+test("an earlier reply's buttons still say which item it was about", () => {
+  const back = entryFromMessage({ reply_markup: oldButtons("0123abcd0123abcd0123abcdef012345") });
   assert.equal(back.id, "0123abcd0123abcd0123abcdef012345");
-  assert.equal(back.url, entry.url);
+  assert.equal(back.url, "https://www.notion.so/x");
+});
+
+test("preview images are made absolute and https, with fallbacks", () => {
+  const img = (head, url = "https://shop.example/p/1") => parseHtml(`<html><head>${head}</head><body></body></html>`, url).image;
+  // Shopify gives an http address, with the https one separately.
+  assert.equal(img(`<meta property="og:image" content="http://shop.example/cdn/a.jpg?v=1"><meta property="og:image:secure_url" content="https://shop.example/cdn/a.jpg?v=1">`), "https://shop.example/cdn/a.jpg?v=1");
+  // Squarespace gives only http.
+  assert.equal(img(`<meta property="og:image" content="http://static1.squarespace.com/static/x.jpg?format=1500w">`), "https://static1.squarespace.com/static/x.jpg?format=1500w");
+  assert.equal(img(`<meta property="og:image" content="//cdn.example/b.png">`), "https://cdn.example/b.png");
+  assert.equal(img(`<meta property="og:image" content="/images/c.png">`), "https://shop.example/images/c.png");
+  assert.equal(img(`<meta name="twitter:image" content="https://cdn.example/d.png">`), "https://cdn.example/d.png");
+  assert.equal(img(`<link rel="image_src" href="https://cdn.example/e.png">`), "https://cdn.example/e.png");
+  assert.equal(img(`<script type="application/ld+json">{"@type":"Product","image":["https:\\/\\/cdn.example\\/f.jpg"]}</script>`), "https://cdn.example/f.jpg");
+  assert.equal(img(`<script type="application/ld+json">{"@type":"Product","image":{"@type":"ImageObject","url":"https://cdn.example/g.jpg"}}</script>`), "https://cdn.example/g.jpg");
+  assert.equal(img(`<meta property="og:image" content="data:image/png;base64,AAAA">`), null);
+  assert.equal(img(""), null);
 });
 
 // ---------- the whole flow ----------
@@ -164,9 +179,9 @@ test("rejects webhook calls without Telegram's secret", async () => {
   assert.equal((await hook(msg({ text: "hi" }), "wrong")).status, 401);
 });
 
-test("a shared link is saved to Notion, filed, and the reply shows the result", async () => {
-  await hook(msg({ text: "for Sam https://news.example/story" }));
-  assert.equal(sent("sendMessage")[0].body.text, "Saved. Filing…");
+test("a shared link is saved to Notion and filed, with a reaction and no reply", async () => {
+  const update = msg({ text: "for Sam https://news.example/story" });
+  await hook(update);
   await settle();
   const p = pages().find((x) => prop(x, "Link") === "https://news.example/story");
   assert.equal(prop(p, "Name"), "Page at news.example");
@@ -181,9 +196,10 @@ test("a shared link is saved to Notion, filed, and the reply shows the result", 
   assert.equal(p.properties.Sent.date.time_zone, "Europe/London");
   assert.match(prop(p, "Session"), /^\w{3} \d{1,2} \w{3} \d{4}, \d{2}:\d{2}$/);
   assert.deepEqual(p.cover, { type: "external", external: { url: "https://img.example/news.example.jpg" } });
-  const edit = sent("editMessageText").at(-1);
-  assert.match(edit.body.text, /Filed under <b>Read later<\/b> · Personal/);
-  assert.equal(edit.body.reply_markup.inline_keyboard[1][0].url, p.url);
+  assert.match(prop(p, "Telegram message"), new RegExp(`^${update.message.message_id}@\\d+$`));
+  assert.equal(sent("sendMessage").length, 0, "nothing to read when it works");
+  assert.equal(sent("editMessageText").length, 0);
+  assert.deepEqual(sent("setMessageReaction")[0].body, { chat_id: 42, message_id: update.message.message_id, reaction: [{ type: "emoji", emoji: "👍" }] });
 });
 
 test("photos are uploaded to Notion and filed as receipts", async () => {
@@ -197,7 +213,6 @@ test("photos are uploaded to Notion and filed as receipts", async () => {
   assert.equal(fakes.notion.uploads.get(image.image.file_upload.id).status, "uploaded");
   assert.equal(p.cover.type, "file_upload");
   assert.notEqual(p.cover.file_upload.id, image.image.file_upload.id, "the cover is its own upload");
-  assert.match(sent("editMessageText").at(-1).body.text, /£4\.50 at Pret/);
 });
 
 test("a file Notion won't take is still saved and filed", async () => {
@@ -215,29 +230,72 @@ test("a file Notion won't take is still saved and filed", async () => {
   assert.match(fakes.notion.blocks.get(p.id)[0].callout.rich_text[0].text.content, /couldn’t be stored in Notion \(File too large\)/);
 });
 
-test("a list of links becomes separate entries with one reply", async () => {
+test("a list of links becomes separate entries, sent with each other", async () => {
   const before = pages().length;
   await hook(msg({ text: "https://a.example/1\nhttps://b.example/2\nhttps://c.example/3\nhttps://d.example/4" }));
   await settle();
   assert.equal(pages().length, before + 4);
-  assert.match(sent("editMessageText")[0].body.text, /Saved 4 links/);
-  assert.equal(sent("editMessageText").length, 1);
-  assert.ok(pages().slice(-4).every((p) => prop(p, "Status") === STATUS.inbox));
+  assert.equal(sent("sendMessage").length + sent("editMessageText").length, 0);
+  assert.equal(sent("setMessageReaction").length, 1);
+  const four = pages().slice(-4);
+  assert.ok(four.every((p) => prop(p, "Status") === STATUS.inbox));
+  const mentions = (id) => fakes.notion.blocks.get(id).filter((b) => b.paragraph?.rich_text[0]?.text?.content === "Sent with ").flatMap((b) => b.paragraph.rich_text.filter((r) => r.mention).map((r) => r.mention.page.id));
+  assert.deepEqual(mentions(four[0].id), four.slice(1).map((p) => p.id));
 });
 
-test("replying to a filed message adds a note", async () => {
-  await hook(msg({ text: "https://shop.example/lamp" }));
+test("replying to something you sent adds a note to it", async () => {
+  const update = msg({ text: "https://shop.example/lamp" });
+  await hook(update);
   await settle();
-  const filed = sent("editMessageText").at(-1).body;
-  await hook(msg({ text: "size M", reply_to_message: { message_id: 1, reply_markup: filed.reply_markup } }));
+  const before = pages().length;
+  await hook(msg({ text: "size M", reply_to_message: { message_id: update.message.message_id } }));
   const p = pages().find((x) => prop(x, "Link") === "https://shop.example/lamp");
   assert.equal(fakes.notion.blocks.get(p.id).at(-1).paragraph.rich_text[0].text.content, "Note: size M");
   assert.equal(prop(p, "Why"), "size M");
+  assert.equal(pages().length, before, "the reply isn't an item of its own");
+  // Replies to the bot's earlier messages, which had buttons, still work.
+  await hook(msg({ text: "the green one", reply_to_message: { message_id: 1, reply_markup: oldButtons(p.id, p.url) } }));
+  assert.equal(fakes.notion.blocks.get(p.id).at(-1).paragraph.rich_text[0].text.content, "Note: the green one");
 });
 
-test("buttons mark done, reopen and delete", async () => {
+test("a comment sent with a share joins it, whichever arrives first", async () => {
+  const at = Math.floor(Date.now() / 1000);
+  const before = pages().length;
+  // The share, then its comment (the next message, the same second).
+  await hook({ message: { message_id: 7001, date: at, chat: { id: 42 }, from: { id: 42 }, text: "https://type.example/jw-hand" } });
+  await settle();
+  filingCalls.length = 0;
+  fakes.telegram.length = 0;
+  await hook({ message: { message_id: 7002, date: at, chat: { id: 42 }, from: { id: 42 }, text: "Nice font" } });
+  await settle();
+  const font = pages().find((x) => prop(x, "Link") === "https://type.example/jw-hand");
+  assert.equal(prop(font, "Comment"), "Nice font");
+  assert.equal(pages().length, before + 1, "the comment isn't an item of its own");
+  assert.equal(fakes.telegram.length, 0, "and gets no response");
+
+  // The comment first, saved as a note, then the share takes it in.
+  await hook({ message: { message_id: 7011, date: at + 60, chat: { id: 42 }, from: { id: 42 }, text: "Site design inspo" } });
+  await settle();
+  assert.ok(pages().some((x) => prop(x, "Message") === "Site design inspo"));
+  await hook({ message: { message_id: 7012, date: at + 61, chat: { id: 42 }, from: { id: 42 }, text: "https://portfolio.example/" } });
+  await settle();
+  const site = pages().find((x) => prop(x, "Link") === "https://portfolio.example/");
+  assert.equal(prop(site, "Comment"), "Site design inspo");
+  assert.ok(!pages().some((x) => prop(x, "Message") === "Site design inspo"), "the note is gone");
+  assert.equal(filingCalls.at(-1).item.input.comment, "Site design inspo", "filing sees the comment");
+  assert.match(buildContent({ item: filingCalls.at(-1).item, page: null, file: null, today: { iso: "2026-12-13", weekday: "Sunday" } }).at(-1).text, /Their comment, sent with it:\n"""Site design inspo"""/);
+
+  // A note sent a minute after a link, or sent on its own, stays an item.
+  await hook({ message: { message_id: 7021, date: at + 200, chat: { id: 42 }, from: { id: 42 }, text: "https://later.example/" } });
+  await hook({ message: { message_id: 7022, date: at + 260, chat: { id: 42 }, from: { id: 42 }, text: "buy milk" } });
+  await settle();
+  assert.ok(pages().some((x) => prop(x, "Message") === "buy milk"));
+  assert.equal(pages().find((x) => prop(x, "Link") === "https://later.example/").properties.Comment, undefined);
+});
+
+test("buttons on earlier replies still mark done, reopen and delete", async () => {
   const p = pages().find((x) => prop(x, "Link") === "https://shop.example/lamp");
-  const markup = entryButtons({ id: p.id, url: p.url });
+  const markup = oldButtons(p.id, p.url);
   const press = (data) => hook({ callback_query: { id: "q", from: { id: 42 }, data, message: { message_id: 5, chat: { id: 42 }, reply_markup: markup } } });
   await press(`d:${p.id}`);
   assert.equal(prop(p, "Status"), STATUS.done);
@@ -262,10 +320,10 @@ test("when Claude fails, the entry stays in Notion marked as couldn't file", asy
   setFilingDepsForTests({ fileItem: fakeFiling() });
   const p = pages().find((x) => prop(x, "Name") === "remember the boom");
   assert.equal(prop(p, "Status"), STATUS.failed);
-  assert.match(sent("editMessageText").at(-1).body.text, /couldn’t file it: boom/);
+  assert.match(sent("sendMessage").at(-1).body.text, /Saved to Notion, but couldn’t file it: boom/);
 });
 
-test("messages sent minutes apart share a session, are linked, and inform the filing", async () => {
+test("messages sent minutes apart share a session and inform the filing, but aren't linked", async () => {
   const t = Math.floor(Date.now() / 1000) + 3600; // an hour on, so it's a fresh session
   await hook(msg({ text: "https://first.example/a", date: t }));
   await settle();
@@ -276,9 +334,8 @@ test("messages sent minutes apart share a session, are linked, and inform the fi
   const second = pages().find((x) => prop(x, "Link") === "https://second.example/b");
   assert.equal(prop(first, "Session"), prop(second, "Session"));
   assert.deepEqual(filingCalls[0].context.session.map((s) => s.title), ["Page at first.example"]);
-  const mentions = (id) => fakes.notion.blocks.get(id).filter((b) => b.paragraph?.rich_text[0]?.text?.content === "Sent with ").map((b) => b.paragraph.rich_text.filter((r) => r.mention).map((r) => r.mention.page.id));
-  assert.deepEqual(mentions(second.id), [[first.id]]);
-  assert.deepEqual(mentions(first.id), [[second.id]]);
+  const sentWith = (id) => fakes.notion.blocks.get(id).filter((b) => b.paragraph?.rich_text[0]?.text?.content === "Sent with ");
+  assert.equal(sentWith(first.id).length + sentWith(second.id).length, 0, "only items from one share are \"sent with\" each other");
 
   // Twenty minutes later is a new session.
   await hook(msg({ text: "https://third.example/c", date: t + 1500 }));
@@ -315,7 +372,6 @@ test("a lasting theme becomes a collection, gathers related items, and gets a co
   assert.deepEqual(c.cover, { type: "external", external: { url: "https://img.example/hotel.example.jpg" } });
   const gallery = [...fakes.notion.views.values()].find((v) => v.create_database?.parent.page_id === c.id);
   assert.deepEqual(gallery.filter, { property: "Collection", relation: { contains: c.id } });
-  assert.match(sent("editMessageText").at(-1).body.text, /Lisbon trip<\/a> \(new collection\)/);
 
   // The next Lisbon item joins it; the summary is kept up to date.
   await hook(msg({ text: "Lisbon restaurant list" }));
@@ -359,7 +415,6 @@ test("work items are labelled as work", async () => {
   await settle();
   const p = pages().find((x) => prop(x, "Message") === "work: slides for the client review");
   assert.equal(prop(p, "Area"), "Work");
-  assert.match(sent("editMessageText").at(-1).body.text, / · Work/);
 });
 
 test("the sweep files entries that were saved but never filed, including photos", async () => {

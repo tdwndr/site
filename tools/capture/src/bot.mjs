@@ -1,15 +1,15 @@
 // Handles every message sent to the Telegram bot.
 import { config } from "./config.mjs";
-import { addNote, databaseUrl, setStatus, STATUS, trash } from "./notion.mjs";
-import { downloadFile, esc, send, tg } from "./telegram.mjs";
-import { entryButtons, entryFromMessage, filedMessage } from "./format.mjs";
-import { connectSession, fileAll, save } from "./filing.mjs";
+import { addNote, databaseUrl, itemsFromMessages, setStatus, STATUS, trash } from "./notion.mjs";
+import { downloadFile, esc, react, send, tg } from "./telegram.mjs";
+import { entryFromMessage } from "./format.mjs";
+import { absorbComment, attachComment, connectSession, couldBeComment, fileAll, save } from "./filing.mjs";
 
-const HELP = `Anything sent here is filed in Notion: links, screenshots, photos, receipts, PDFs, voice notes, locations or a quick note. A caption saying why helps.
+const HELP = `Anything sent here is filed in Notion: links, screenshots, photos, receipts, PDFs, voice notes, locations or a quick note. A comment saying why helps, and a comment added when sharing is kept with the share.
 
 A list of links (every tab in a Safari tab group, say) is filed as separate items.
 
-Reply to a filed message to add a note to it.`;
+Saved messages get a thumbs-up reaction; nothing else is sent unless something goes wrong. Reply to something you sent to add a note to it.`;
 
 // Who a forwarded message came from, and when they first sent it.
 function forwardedFrom(m) {
@@ -32,6 +32,7 @@ function pickFile(m) {
   return null;
 }
 
+// Buttons on replies sent by earlier versions, which still sit in the chat.
 async function onButton(q) {
   const chatId = q.message?.chat?.id;
   const messageId = q.message?.message_id;
@@ -45,12 +46,13 @@ async function onButton(q) {
   }
   const done = action === "d";
   await setStatus(id, done ? STATUS.done : STATUS.inbox);
-  if (entry.url) await tg("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: entryButtons(entry, { done }) }).catch(() => {});
+  if (entry.url) await tg("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [[{ text: "Open in Notion", url: entry.url }]] } }).catch(() => {});
   return answer(done ? "Marked done" : "Back in the inbox");
 }
 
-// Saves and files a message. `later` receives the filing work, so the webhook can
-// answer Telegram straight away and keep working in the background.
+// Saves and files a message. `later` receives the work, so the webhook can answer
+// Telegram straight away and keep working in the background. Nothing is sent back when
+// it works, apart from a reaction on the message; a message only says what went wrong.
 export async function handleUpdate(update, later = (p) => p) {
   if (update.callback_query) {
     if (String(update.callback_query.from?.id) === String(config.ownerId)) await onButton(update.callback_query);
@@ -73,12 +75,17 @@ export async function handleUpdate(update, later = (p) => p) {
     return;
   }
 
-  // A reply to a filed message adds a note to that item.
+  const saved = () => react(chatId, m.message_id).catch((e) => console.warn("Reaction failed", e.message));
+  const problem = (html) => send(chatId, html, { reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true } }).catch((e) => console.warn("Reply failed", e.message));
+
+  // A reply to something already saved adds a note to it. Replies to the bot's own
+  // messages from earlier versions work too.
   if (m.reply_to_message && m.text) {
-    const entry = entryFromMessage(m.reply_to_message);
-    if (entry) {
-      await addNote(entry.id, m.text);
-      await send(chatId, "Note added.", { reply_parameters: { message_id: m.message_id } });
+    const legacy = entryFromMessage(m.reply_to_message);
+    const ids = legacy ? [legacy.id] : (await itemsFromMessages([m.reply_to_message.message_id]).catch(() => [])).map((x) => x.id);
+    if (ids.length) {
+      for (const id of ids) await addNote(id, m.text);
+      await saved();
       return;
     }
   }
@@ -88,12 +95,20 @@ export async function handleUpdate(update, later = (p) => p) {
     ? { name: m.venue.title, address: m.venue.address, lat: m.venue.location.latitude, lng: m.venue.location.longitude }
     : m.location ? { lat: m.location.latitude, lng: m.location.longitude } : null;
   const text = [m.text ?? m.caption ?? "", ...hiddenUrls(m)].filter(Boolean).join("\n");
-  if (!text && !f && !location) { await send(chatId, "This kind of message can’t be kept yet. Try a link, a photo, a file or some text."); return; }
-
-  const ack = await send(chatId, config.filing === "batch" ? "Saving…" : "Saved. Filing…", { reply_parameters: { message_id: m.message_id } });
-  const edit = (body) => tg("editMessageText", { chat_id: chatId, message_id: ack.message_id, parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...body }).catch((e) => console.warn("Edit failed", e.message));
+  if (!text && !f && !location) { await problem("This kind of message can’t be kept yet. Try a link, a photo, a file or some text."); return; }
+  const from = forwardedFrom(m);
+  const sentAt = new Date((m.date ?? Date.now() / 1000) * 1000);
+  const where = { messageId: m.message_id, sentAt };
 
   await later((async () => {
+    // A comment sent with a share joins it, without a reaction of its own. The share
+    // may still be on its way, so wait a moment before looking.
+    if (couldBeComment({ text, file: f, location, from })) {
+      if (config.commentWaitMs) await new Promise((r) => setTimeout(r, config.commentWaitMs));
+      const joined = await attachComment(text, where).catch((e) => { console.warn("Comment lookup failed", e.message); return []; });
+      if (joined.length) return;
+    }
+
     let entries;
     try {
       let file = null;
@@ -101,24 +116,25 @@ export async function handleUpdate(update, later = (p) => p) {
         if (f.size && f.size > 20_000_000) throw new Error("Telegram only allows files up to 20 MB to be fetched.");
         file = { bytes: await downloadFile(f.id), mime: f.mime, name: f.name };
       }
-      entries = await save({ text, file, location, from: forwardedFrom(m), sentAt: new Date((m.date ?? Date.now() / 1000) * 1000) });
+      entries = await save({ text, file, location, from, sentAt, messageId: m.message_id });
     } catch (e) {
       console.error("Saving failed", e);
-      await edit({ text: `Couldn’t save that to Notion. ${esc(e.message)} Try sending it again.` });
+      await problem(`Couldn’t save that to Notion. ${esc(e.message)} Try sending it again.`);
       return;
+    }
+    await saved();
+
+    // The other order: a comment that arrived first and was saved as a note.
+    if (!couldBeComment({ text, file: f, location, from })) {
+      const comment = await absorbComment(entries, where).catch((e) => { console.warn("Comment lookup failed", e.message); return null; });
+      if (comment) for (const e of entries) e.input.comment = comment.trim();
     }
 
-    if (entries.length > 1) {
-      const link = await databaseUrl().catch(() => null);
-      await edit({ text: `Saved ${entries.length} links to Notion. ${config.filing === "batch" ? "They’ll be filed in the next batch." : "Filing them now."}`, ...(link ? { reply_markup: { inline_keyboard: [[{ text: "Open in Notion", url: link }]] } } : {}) });
-      await fileAll(entries, { session: await connectSession(entries) });
-      return;
-    }
-    const [entry] = entries;
     const session = await connectSession(entries);
-    const [result] = (await fileAll(entries, { session })).values();
-    if (result?.waiting) await edit({ text: `${result.title ? `<b>${esc(result.title)}</b>\n` : ""}Saved. It’ll be filed in the next batch.\n\n<i>Reply to add a note.</i>`, reply_markup: entryButtons(entry) });
-    else if (result?.ok) await edit({ text: filedMessage(result.filed, result.collection), reply_markup: entryButtons(entry) });
-    else await edit({ text: result ? `Saved to Notion, but couldn’t file it: ${esc(result.reason)}.` : "Saved to Notion. Filing is taking a while; it’ll be done within a few minutes.", reply_markup: entryButtons(entry) });
+    const results = await fileAll(entries, { session });
+    const failed = [...results.values()].filter((r) => r && !r.ok);
+    if (failed.length && config.filing !== "batch") {
+      await problem(`Saved to Notion, but couldn’t file ${entries.length > 1 ? `${failed.length} of them` : "it"}: ${esc(failed[0].reason)}.`);
+    }
   })());
 }

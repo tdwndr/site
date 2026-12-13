@@ -23,6 +23,8 @@ export const config = {
   get timezone() { return env("CAPTURE_TIMEZONE", "Europe/London"); },
   get telegramToken() { return env("TELEGRAM_BOT_TOKEN"); },
   get ownerId() { return env("TELEGRAM_OWNER_ID"); },
+  // How long a text-only message waits for the share it may be a comment on.
+  get commentWaitMs() { return Number(env("CAPTURE_COMMENT_WAIT_MS", "4000")); },
   get notionToken() { return env("NOTION_TOKEN"); },
   // "instant" files each item with the Claude API as it arrives. "batch" saves items
   // and leaves them for a scheduled Claude Code task (see BATCH.md). Without an

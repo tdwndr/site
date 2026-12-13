@@ -53,7 +53,8 @@ test("set-up explains batch filing", async () => {
 });
 
 test("items are saved and prepared without Claude, ready for the next batch", async () => {
-  await hook(msg({ text: "for the Lisbon trip https://hotel.example/lisbon" }));
+  const hotelMessage = msg({ text: "for the Lisbon trip https://hotel.example/lisbon" });
+  await hook(hotelMessage);
   await hook(msg({ photo: [{ file_id: "big", file_size: 100 }], caption: "Lisbon dinner receipt" }));
   await hook(msg({ text: "remind me Friday to call the dentist" }));
   await settle();
@@ -67,12 +68,11 @@ test("items are saved and prepared without Claude, ready for the next batch", as
   assert.ok(fakes.notion.blocks.get(toggle.id).some((b) => b.paragraph.rich_text[0].text.content === "Page text: body"));
   const photo = items.find((p) => prop(p, "Message") === "Lisbon dinner receipt");
   assert.equal(photo.cover.type, "file_upload");
-  assert.match(sent("editMessageText").at(-1).body.text, /Saved\. It’ll be filed in the next batch\./);
-  assert.equal(sent("sendMessage")[0].body.text, "Saving…");
+  assert.equal(sent("sendMessage").length, 0, "no replies to read");
+  assert.equal(sent("setMessageReaction").length, 3);
 
   // A note added before the batch runs is passed on.
-  const reply = sent("editMessageText").find((e) => e.body.text.includes("hotel.example")).body;
-  await hook(msg({ text: "the one near the river", reply_to_message: { message_id: 1, reply_markup: reply.reply_markup } }));
+  await hook(msg({ text: "the one near the river", reply_to_message: { message_id: hotelMessage.message.message_id } }));
 });
 
 test("the batch lists waiting items with the rules, schema, files and notes", async () => {
@@ -86,6 +86,9 @@ test("the batch lists waiting items with the rules, schema, files and notes", as
   assert.ok(hotel.sentWeekday);
   const photo = batch.items.find((i) => i.message === "Lisbon dinner receipt");
   assert.ok(existsSync(photo.file.path));
+  assert.deepEqual(hotel.sameSession.map((s) => s.title).sort(), ["Lisbon dinner receipt", "remind me Friday to call the dentist"]);
+  assert.deepEqual(hotel.sentWith, []);
+  assert.match(batch.rules, /Their comment/);
   assert.ok(JSON.parse(await readFile(path.join(dir, "batch.json"), "utf8")).items.length === 3);
 });
 
@@ -132,4 +135,14 @@ test("the sweep prepares stuck items for the batch instead of failing them", asy
   assert.equal(prop(stuck, "Status"), STATUS.toFile);
   assert.equal(prop(stuck, "Name"), "Page at late.example");
   assert.ok(PARENT);
+});
+
+test("set-up finds preview images that were missed", async () => {
+  const bare = { id: "b".repeat(32), url: "https://www.notion.so/bare", created_time: new Date().toISOString(), seq: 1000, parent: { data_source_id: ds(ITEMS).id }, cover: null,
+    properties: { Name: { title: [{ text: { content: "Prints" } }] }, Status: { select: { name: STATUS.toFile } }, Link: { url: "https://prints.example/limited" } } };
+  fakes.notion.pages.set(bare.id, bare);
+  fakes.notion.blocks.set(bare.id, []);
+  const html = await (await setup(new Request(`https://example.test/tools/capture/setup?key=${process.env.CAPTURE_SECRET}`))).text();
+  assert.deepEqual(bare.cover, { type: "external", external: { url: "https://img.example/prints.example.jpg" } });
+  assert.match(html, /Found 1 preview image that were missing/);
 });

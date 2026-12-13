@@ -24,7 +24,7 @@ Any app → Share → Telegram bot → Netlify function → Notion: Items, Colle
 |---|---|---|
 | Who files | A scheduled Claude Code task, a few times a day | The Claude API, as each item arrives |
 | Cost | Covered by your Claude plan (it uses some of your usage allowance) | Billed per item: a fraction of a penny on Haiku 5.5, a few pence on Opus 5.5 |
-| Telegram reply | “Saved. It’ll be filed in the next batch.” | What it was filed as, the area and the collection |
+| In Telegram | A thumbs-up reaction on your message | The same |
 | Until it's filed | The item already has its title, preview image, map pin and page text, with Status “To file” | — |
 
 Batch mode is described in [BATCH.md](BATCH.md). To switch to instant filing, add `ANTHROPIC_API_KEY` in Netlify and redeploy.
@@ -52,17 +52,26 @@ Everything you send.
 | Amount, Currency | Receipt totals and product prices |
 | Sent | When you sent it, to the minute |
 | Message | Your message or caption, exactly as you sent it |
+| Comment | What you wrote when sharing it, if Telegram sent that as a separate message (see below) |
 | From | For forwarded messages: who sent it first, and when |
 | Session | Things sent within 10 minutes of each other share a session, such as “Sun 13 Dec 2026, 14:05” |
 | Place | A pin on the map. Set only when the coordinates are known (see below). |
+| Telegram message | Which message it came from. Used to match comments and replies; you can hide it. |
 
 Inside each item:
 - the photo or file you shared
 - your original message
 - any details such as an address or booking reference
-- links to whatever else you sent in the same session
+- “Sent with” links to the other items from the same share, such as the other links in a list
 
-Items get a cover: the link's preview image, or the photo you sent. That's what the galleries show.
+Items get a cover: the link's preview image, or the photo you sent. That's what the galleries show. Opening the set-up page again looks for any preview images that were missed.
+
+### Comments, shares and sessions
+
+These are three different things, from strongest to weakest:
+- **Comment.** When you share a link or photo to Telegram and type something with it, Telegram sends two messages, one straight after the other. The text joins the item as its Comment, rather than becoming an item of its own. Filing treats it as the best clue to why you kept it.
+- **Sent with.** Items from the same share, such as a list of links pasted at once.
+- **Session.** Anything sent within 10 minutes. Filing sees it as loose context only, because things sent close together are often unrelated.
 
 ### Collections
 
@@ -127,10 +136,10 @@ A link from a Maps app's share button often has the coordinates in it.
 
 ## Using it
 
-- **Share anything** to the bot. Add a caption to say why, for example “for Sam”, “for the Lisbon trip” or “remind me Friday”.
+- **Share anything** to the bot. Add a comment to say why, for example “for Sam”, “for the Lisbon trip” or “remind me Friday”.
 - **Close lots of tabs at once.** In Safari's tab overview, long-press a tab group and choose **Copy Links**, then paste the list into the bot. Each link becomes its own item, all in one session.
-- **Check the reply.** The bot shows what was filed, the area and the collection. It also has **Mark done**, **Delete** and **Open in Notion** buttons. Deleted items go to Notion's trash.
-- **Add a note.** Reply to a filed message to add a note to that item.
+- **Nothing to read.** A saved message gets a thumbs-up reaction and nothing else. The bot only writes when something goes wrong.
+- **Add a note.** Reply to anything you sent to add a note to that item.
 - **Browse** in Notion. Start from the Overview, or open a collection.
 
 ## How it works
@@ -150,7 +159,7 @@ A link from a Maps app's share button often has the coordinates in it.
 
 Reliability:
 - Each item is saved to Notion before Claude sees it, so nothing is lost if a step fails.
-- Covers, collection pages, session links and views are best effort. If one fails, filing still completes.
+- Covers, collection pages, “Sent with” links and views are best effort. If one fails, filing still completes.
 - Files go into Notion through its upload API. If Notion won't take a file (free workspaces allow up to 5 MB), the item is still saved and filed, with a note saying the file stayed in Telegram.
 
 ## Costs

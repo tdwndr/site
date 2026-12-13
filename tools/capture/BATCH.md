@@ -26,7 +26,9 @@ The bot saves each item to Notion straight away and marks it **To file**. A few 
 - **Existing collections:** `choice: "existing"` takes an `id` from `collections`.
 - **New collections:** items in the same batch can start a collection together. Give each one `choice: "new"` and the same name; it's created once.
 - **Moving items in:** `alsoBelong` takes only ids from `recentUnsorted`.
-- **Sessions:** `sameSession` lists what else was sent in the same few minutes. Use it as context.
+- **Comments:** `comment` is what the person typed when sharing the item. It's the best clue to why they kept it.
+- **Sent with:** `sentWith` lists items from the same share. They share its purpose.
+- **Sessions:** `sameSession` lists what else was sent within a few minutes. It's often unrelated, so treat it as weak context only.
 - **Notes:** `notes` were added later by replying to the item in Telegram. They count as the person's own words.
 
 ## Rules for the task

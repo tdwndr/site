@@ -13,7 +13,7 @@ import path from "node:path";
 import { z } from "zod";
 import { localDate } from "./config.mjs";
 import { Filing, FILING_RULES } from "./rules.mjs";
-import { listCollections, readEntry, sessionItems, STATUS, unsortedItems, waitingItems } from "./notion.mjs";
+import { itemsFromMessages, listCollections, readEntry, sessionItems, STATUS, unsortedItems, waitingItems } from "./notion.mjs";
 import { applyFiling } from "./filing.mjs";
 
 const EXT = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "application/pdf": "pdf" };
@@ -46,18 +46,22 @@ export async function listBatch(dir, { limit = 25 } = {}) {
       file = { mime: saved.file.mime, name: saved.file.name, note: "This kind of file can't be read; file it from its name and the message." };
     }
     const session = saved.session ? await sessionItems(saved.session, { exclude: [id] }).catch(() => []) : [];
+    const siblings = saved.telegram ? new Set((await itemsFromMessages([saved.telegram.messageId]).catch(() => [])).map((x) => x.id)) : new Set();
+    siblings.delete(id);
     items.push({
       id,
       sent: saved.sent,
       sentWeekday: weekday(saved.sent),
       message: saved.text,
+      comment: saved.comment,
       link: saved.url,
       forwardedFrom: saved.from,
       notes: saved.notes,
       pageDetails: saved.details,
       place: saved.place,
       file,
-      sameSession: session.map((s) => ({ title: s.title, summary: s.summary })),
+      sentWith: session.filter((s) => siblings.has(s.id)).map((s) => ({ title: s.title, summary: s.summary })),
+      sameSession: session.filter((s) => !siblings.has(s.id)).map((s) => ({ title: s.title, summary: s.summary })),
     });
   }
   const batch = {

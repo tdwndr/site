@@ -39,8 +39,12 @@ export const ITEM_PROPERTIES = {
   Currency: { select: { options: [] } },
   Sent: { date: {} },
   Message: { rich_text: {} },
+  Comment: { rich_text: {} },
   From: { rich_text: {} },
   Session: { rich_text: {} },
+  // Which Telegram message it came from, and when to the second (Notion keeps dates to
+  // the minute): "1234@1765657080". Ties a comment to its share and a reply to its item.
+  "Telegram message": { rich_text: {} },
 };
 
 // Added separately, so a workspace that refuses one of them still gets everything else.
@@ -193,22 +197,67 @@ export async function sessionItems(label, { exclude = [] } = {}) {
   return res.results.filter((p) => !p.in_trash && !skip.has(p.id.replace(/-/g, ""))).map(brief);
 }
 
-// Links new items to what else was sent in the same session, both ways.
-export async function linkSession(newIds, earlier) {
+export const SENT_WITH = "Sent with ";
+
+// Links items that came in one share (a message with several links), so each page
+// shows the others. Items merely sent in the same session aren't linked.
+export async function linkSiblings(ids) {
   const n = notion();
-  const line = (ids) => ({ type: "paragraph", paragraph: { rich_text: [...text("Sent with "), ...ids.slice(0, 20).flatMap((id, i) => (i ? [...text(", "), mention(id)] : [mention(id)]))] } });
-  const earlierIds = earlier.map((e) => e.id);
-  for (const id of newIds) {
-    const others = [...earlierIds, ...newIds.filter((x) => x !== id)];
+  const line = (others) => ({ type: "paragraph", paragraph: { rich_text: [...text(SENT_WITH), ...others.slice(0, 20).flatMap((id, i) => (i ? [...text(", "), mention(id)] : [mention(id)]))] } });
+  for (const id of ids) {
+    const others = ids.filter((x) => x !== id);
     if (others.length) await n.blocks.children.append({ block_id: id, children: [line(others)] });
   }
-  for (const id of earlierIds.slice(-10)) await n.blocks.children.append({ block_id: id, children: [line(newIds)] });
+}
+
+// ---------- Telegram messages ----------
+
+export const telegramRef = (messageId, sentAt) => `${messageId}@${Math.floor(+sentAt / 1000)}`;
+const parseRef = (s) => {
+  const m = /^(\d+)@(\d+)$/.exec(s ?? "");
+  return m ? { messageId: Number(m[1]), sentAt: new Date(Number(m[2]) * 1000) } : null;
+};
+
+// Items saved from the given Telegram messages.
+export async function itemsFromMessages(messageIds) {
+  if (!messageIds.length) return [];
+  const { items } = await ensureDatabases();
+  if (!items.properties["Telegram message"]) return [];
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { or: messageIds.map((id) => ({ property: "Telegram message", rich_text: { starts_with: `${id}@` } })) },
+    page_size: 50,
+  });
+  return res.results.filter((p) => !p.in_trash).map((p) => ({
+    id: p.id.replace(/-/g, ""),
+    ...parseRef(plain(p.properties["Telegram message"])),
+    link: p.properties.Link?.url ?? null,
+    from: plain(p.properties.From) || null,
+    message: plain(p.properties.Message) || null,
+    comment: plain(p.properties.Comment) || null,
+    status: p.properties.Status?.select?.name ?? null,
+  }));
+}
+
+// Adds the person's own words, sent alongside a share, to the item.
+export async function addComment(pageId, comment) {
+  const n = notion();
+  const page = await n.pages.retrieve({ page_id: pageId });
+  const current = plain(page.properties.Comment);
+  if (current.includes(comment)) return;
+  await n.pages.update({ page_id: pageId, properties: { Comment: { rich_text: text(current ? `${current}\n${comment}` : comment) } } });
+}
+
+// True if the item holds a photo or file.
+export async function hasMedia(pageId) {
+  const { results } = await notion().blocks.children.list({ block_id: pageId, page_size: 10 });
+  return results.some((b) => ["image", "pdf", "file", "audio", "video"].includes(b.type) || b.type === "callout");
 }
 
 // ---------- items ----------
 
 // Saves what was shared straight away, before it's filed, so nothing can be lost.
-export async function createEntry({ title, text: sent, url, fileBlock, from, sentAt, session }) {
+export async function createEntry({ title, text: sent, url, fileBlock, from, sentAt, session, telegram = null }) {
   const { items } = await ensureDatabases();
   const children = [];
   if (fileBlock) children.push(fileBlock);
@@ -224,6 +273,7 @@ export async function createEntry({ title, text: sent, url, fileBlock, from, sen
       ...(sent ? { Message: { rich_text: text(sent) } } : {}),
       ...(from ? { From: { rich_text: text(from) } } : {}),
       ...(url ? { Link: { url } } : {}),
+      ...(telegram && items.properties["Telegram message"] ? { "Telegram message": { rich_text: text(telegram) } } : {}),
     },
     children,
   });
@@ -258,6 +308,8 @@ export async function readEntry(pageId) {
     notes: results.filter((b) => b.type === "paragraph").map((b) => plain({ rich_text: b.paragraph.rich_text })).filter((t) => t.startsWith("Note: ")).map((t) => t.slice(6)),
     place: p.Place?.place ?? null,
     cover: page.cover ?? null,
+    comment: plain(p.Comment) || null,
+    telegram: parseRef(plain(p["Telegram message"])),
     text: plain(p.Message) || (quote ? quote.quote.rich_text.map((t) => t.plain_text ?? t.text?.content).join("") : null),
     url: p.Link?.url ?? null,
     from: plain(p.From) || null,
@@ -452,3 +504,19 @@ export async function updateCollection(id, { summary, cover } = {}) {
 }
 
 export { plain };
+
+// ---------- covers ----------
+
+// Recent items with a link but no cover, so a missed preview image can be found again.
+export async function linksWithoutCover(limit = 100) {
+  const { items } = await ensureDatabases();
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { property: "Link", url: { is_not_empty: true } },
+    sorts: [{ timestamp: "created_time", direction: "descending" }],
+    page_size: limit,
+  });
+  return res.results.filter((p) => !p.in_trash && !p.cover).map((p) => ({ id: p.id.replace(/-/g, ""), link: p.properties.Link.url }));
+}
+
+export const setCover = (pageId, cover) => notion().pages.update({ page_id: pageId, cover });

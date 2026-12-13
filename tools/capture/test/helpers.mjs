@@ -6,6 +6,7 @@ process.env.TELEGRAM_BOT_TOKEN = "123:abc";
 process.env.TELEGRAM_OWNER_ID = "42";
 process.env.ANTHROPIC_API_KEY = "test";
 process.env.NOTION_TOKEN = "secret_test";
+process.env.CAPTURE_COMMENT_WAIT_MS = "0";
 process.env.NOTION_PAGE_ID = "https://www.notion.so/Inbox-0123456789abcdef0123456789abcdef";
 
 export const PARENT = "0123456789abcdef0123456789abcdef";
@@ -28,7 +29,12 @@ function matches(page, f) {
   if (f.rich_text) {
     const s = plain(v);
     if ("equals" in f.rich_text) return s === f.rich_text.equals;
+    if ("starts_with" in f.rich_text) return s.startsWith(f.rich_text.starts_with);
     if (f.rich_text.is_not_empty) return s !== "";
+  }
+  if (f.url) {
+    if (f.url.is_not_empty) return Boolean(v?.url);
+    if (f.url.is_empty) return !v?.url;
   }
   if (f.relation) {
     const ids = (v?.relation ?? []).map((r) => norm(r.id));
