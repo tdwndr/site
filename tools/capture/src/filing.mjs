@@ -3,7 +3,7 @@
 // API; batch filing prepares the item and leaves the judgement to a scheduled Claude
 // Code task (see batch.mjs).
 import { fileItem as realFileItem } from "./ai.mjs";
-import { coordsFromUrl, extractUrls, fetchLink as realFetchLink } from "./link.mjs";
+import { cleanUrl, coordsFromUrl, extractUrls, fetchLink as realFetchLink, rawUrls } from "./link.mjs";
 import {
   createCollection, createEntry, fileEntry, linkSession, listCollections, markFailed, prepareEntry, readEntry,
   sessionFor, sessionItems, setCollection, unfinished, unsortedItems, updateCollection, upload, uploadBlock,
@@ -19,16 +19,22 @@ let deps = {
 };
 export function setFilingDepsForTests(d) { deps = { ...deps, ...d }; }
 
-// A message that is mostly links (every tab in a Safari tab group, say) becomes one
-// entry per link. A link with a sentence around it stays as one entry.
+// A message that is mostly links becomes one item per link: every tab in a Safari tab
+// group, or a share of several pages with their titles, each link on its own line. A
+// link with a sentence around it stays as one item.
 export function splitShare(text = "") {
-  const urls = [...new Set(extractUrls(text))];
-  if (urls.length <= 1) return [{ text: text.trim(), url: urls[0] ?? null }];
+  const raw = [...new Set(rawUrls(text))];
+  if (raw.length <= 1) return [{ text: text.trim(), url: raw[0] ? cleanUrl(raw[0]) : null }];
+  const lines = text.split(/\n/).map((l) => l.trim()).filter(Boolean);
+  const ownLine = raw.every((u) => lines.some((l) => l === u || l.replace(/[)\].,;:!?’”]+$/, "") === u));
   let rest = text;
-  for (const u of urls) rest = rest.split(u).join(" ");
+  for (const u of raw) rest = rest.split(u).join(" ");
   rest = rest.replace(/\s+/g, " ").trim();
-  if (rest.length > 60) return [{ text: text.trim(), url: urls[0] }];
-  return urls.map((u) => ({ text: rest, url: u }));
+  if (!ownLine && rest.length > 60) return [{ text: text.trim(), url: cleanUrl(raw[0]) }];
+  // One title per link, in order, when a share lists them that way.
+  const words = lines.filter((l) => !raw.some((u) => l.startsWith(u)));
+  const paired = ownLine && words.length === raw.length;
+  return raw.map((u, i) => ({ text: paired ? words[i] : rest, url: cleanUrl(u) }));
 }
 
 const working = (text, url, file) => (url ? url : text ? text.slice(0, 80) : file ? (file.mime.startsWith("image/") ? "Photo" : file.name || "File") : "Untitled");

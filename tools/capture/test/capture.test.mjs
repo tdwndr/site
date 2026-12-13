@@ -4,7 +4,7 @@ import { fakeServices, fakeFiling, fakeLink, filingCalls, PARENT } from "./helpe
 import { config, webhookSecret } from "../src/config.mjs";
 import { resetNotionForTests, STATUS, ITEMS, COLLECTIONS } from "../src/notion.mjs";
 import { setFilingDepsForTests, splitShare, fileLeftovers } from "../src/filing.mjs";
-import { parseHtml, extractUrls, decodeEntities, coordsFromUrl } from "../src/link.mjs";
+import { parseHtml, extractUrls, decodeEntities, coordsFromUrl, cleanUrl } from "../src/link.mjs";
 import { buildContent } from "../src/ai.mjs";
 import { filedMessage, entryButtons, entryFromMessage } from "../src/format.mjs";
 import telegram from "../../../netlify/functions/capture-telegram.mjs";
@@ -46,6 +46,16 @@ test("a list of links becomes one entry per link; a link with a sentence stays w
   assert.equal(splitShare("Look at this for Sam https://shop.com/x and also https://shop.com/y because it would make a lovely present for the party").length, 1);
   assert.equal(splitShare("just a note")[0].url, null);
   assert.deepEqual(extractUrls("see (https://x.com/a)."), ["https://x.com/a"]);
+});
+
+test("a share of several pages with their titles becomes one item per page, without tracking codes", () => {
+  const share = "Black Friday – errornogo\n\nAlpha Running Backpack | Black Commuter Backpack\nhttps://errornogo.com/collections/black-friday?tw_source=ig&utm_source=facebook&fbclid=AbC&seg=seg1\nhttps://stoltrunning.com/product/alpha/?fbclid=XyZ&utm_medium=paid";
+  assert.deepEqual(splitShare(share), [
+    { text: "Black Friday – errornogo", url: "https://errornogo.com/collections/black-friday?seg=seg1" },
+    { text: "Alpha Running Backpack | Black Commuter Backpack", url: "https://stoltrunning.com/product/alpha/" },
+  ]);
+  assert.equal(cleanUrl("https://youtu.be/abc?si=123&t=30"), "https://youtu.be/abc?t=30");
+  assert.equal(cleanUrl("https://shop.example/p?colour=red"), "https://shop.example/p?colour=red");
 });
 
 test("NOTION_PAGE_ID accepts a pasted link", () => {

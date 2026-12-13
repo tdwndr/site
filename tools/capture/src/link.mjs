@@ -5,10 +5,26 @@
 const MAX_BYTES = 2_500_000;
 const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 
-export function extractUrls(text = "") {
+// Links as written in a message, without trailing punctuation.
+export function rawUrls(text = "") {
   const found = text.match(/\bhttps?:\/\/[^\s<>"'`]+/gi) ?? [];
   return found.map((u) => u.replace(/[)\].,;:!?’”]+$/, ""));
 }
+
+// Advertising and share-tracking parameters, which say nothing about the page.
+const TRACKING = /^(utm_\w+|tw_\w+|fbclid|gclid|dclid|gbraid|wbraid|msclkid|yclid|twclid|ttclid|igshid|igsh|mc_cid|mc_eid|_ga|_gl|li_fat_id|srsltid|ad_?id|campaign_id|ref_src|si)$/i;
+
+export function cleanUrl(url) {
+  let u;
+  try { u = new URL(url); } catch { return url; }
+  const keep = [...u.searchParams].filter(([k]) => !TRACKING.test(k));
+  if (keep.length === [...u.searchParams].length) return url;
+  u.search = new URLSearchParams(keep).toString();
+  return u.toString();
+}
+
+// Links in a message, cleaned of tracking parameters.
+export const extractUrls = (text = "") => rawUrls(text).map(cleanUrl);
 
 function isFetchable(url) {
   let u;
