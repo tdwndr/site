@@ -116,7 +116,7 @@ A link from a Maps app's share button often has the coordinates in it.
    | `CAPTURE_MODEL` | Optional, instant filing only. Defaults to `claude-opus-5-5`. `claude-haiku-5-5` costs about 40× less per item. |
    | `CAPTURE_TIMEZONE` | Optional. Defaults to `Europe/London`. Used for Sent times, session labels and words like “Friday”. |
 
-5. **Deploy.** Then open `https://<your site>/api/capture/setup?key=<CAPTURE_SECRET>`. It checks each setting, creates both databases and their views, and connects the bot. You can run it again at any time; it won't duplicate anything.
+5. **Deploy.** Then open `https://<your site>/tools/capture/setup?key=<CAPTURE_SECRET>`. It checks each setting, creates both databases and their views, and connects the bot. You can run it again at any time; it won't duplicate anything.
 6. **Claim the bot.** Send it any message. It replies with your Telegram ID. Add that as `TELEGRAM_OWNER_ID`, then redeploy. From then on the bot only answers you.
 7. **Make sharing one tap.** Pin the bot's chat in Telegram. On iPhone, recent Telegram chats appear at the top of the share sheet.
 8. **Batch filing only: schedule the filing.** In Claude Code, the **Capture** cloud environment needs two things:
@@ -140,13 +140,13 @@ A link from a Maps app's share button often has the coordinates in it.
 | `netlify/functions/capture-telegram.mjs` | Telegram webhook. Answers straight away and files in the background. |
 | `netlify/functions/capture-sweep.mjs` | Runs every 5 minutes. Files anything left in “Filing”, such as the end of a long list of links, or items from a moment when Claude was unavailable. |
 | `netlify/functions/capture-setup.mjs` | The set-up page |
-| `netlify/capture/notion.mjs` | Creates the databases, and reads and writes items, sessions and collections |
-| `netlify/capture/views.mjs` | Creates the galleries, board, map, calendar and overview |
-| `netlify/capture/filing.mjs` | Saves, then files: covers, places, collections |
-| `netlify/capture/rules.mjs` | The filing rules and the shape of a filing, shared by both modes |
-| `netlify/capture/ai.mjs` | Instant mode: asks the Claude API to file an item (structured output). Claude also sees the item's session, the existing collections and recent unsorted items. |
-| `netlify/capture/batch.mjs` | Batch mode: `npm run batch:list` gathers waiting items for the scheduled task, and `npm run batch:apply` writes its filings to Notion |
-| `netlify/capture/link.mjs` | Reads web pages (title, description, preview image, main text, recipe and product data) and maps links |
+| `tools/capture/src/notion.mjs` | Creates the databases, and reads and writes items, sessions and collections |
+| `tools/capture/src/views.mjs` | Creates the galleries, board, map, calendar and overview |
+| `tools/capture/src/filing.mjs` | Saves, then files: covers, places, collections |
+| `tools/capture/src/rules.mjs` | The filing rules and the shape of a filing, shared by both modes |
+| `tools/capture/src/ai.mjs` | Instant mode: asks the Claude API to file an item (structured output). Claude also sees the item's session, the existing collections and recent unsorted items. |
+| `tools/capture/src/batch.mjs` | Batch mode: `npm run batch:list` gathers waiting items for the scheduled task, and `npm run batch:apply` writes its filings to Notion |
+| `tools/capture/src/link.mjs` | Reads web pages (title, description, preview image, main text, recipe and product data) and maps links |
 
 Reliability:
 - Each item is saved to Notion before Claude sees it, so nothing is lost if a step fails.

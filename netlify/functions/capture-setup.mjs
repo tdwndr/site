@@ -1,10 +1,10 @@
-// One-time set-up. Open /api/capture/setup?key=<CAPTURE_SECRET> in a browser: it checks
+// One-time set-up. Open /tools/capture/setup?key=<CAPTURE_SECRET> in a browser: it checks
 // the settings, creates the Items and Collections databases and their views in Notion,
 // and connects the Telegram bot. Safe to run again.
-import { config as settings, env, isSecret, webhookSecret } from "../capture/config.mjs";
-import { databaseUrl, ensureDatabases } from "../capture/notion.mjs";
-import { ensureViews } from "../capture/views.mjs";
-import { tg } from "../capture/telegram.mjs";
+import { config as settings, env, isSecret, webhookSecret } from "../../tools/capture/src/config.mjs";
+import { databaseUrl, ensureDatabases } from "../../tools/capture/src/notion.mjs";
+import { ensureViews } from "../../tools/capture/src/views.mjs";
+import { tg } from "../../tools/capture/src/telegram.mjs";
 
 const esc = (s = "") => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -25,7 +25,7 @@ export default async (req) => {
 
   const rows = [];
   if (settings.filing === "batch") {
-    rows.push([true, "Filing", "Batch filing: items are saved straight away, then filed a few times a day by a scheduled Claude Code task. See <code>netlify/capture/BATCH.md</code>."]);
+    rows.push([true, "Filing", "Batch filing: items are saved straight away, then filed a few times a day by a scheduled Claude Code task. See <code>tools/capture/BATCH.md</code>."]);
   } else {
     rows.push([true, "Filing", `Instant filing with <code>${esc(settings.model)}</code>.`]);
   }
@@ -53,7 +53,7 @@ export default async (req) => {
     const origin = new URL(req.url).origin;
     try {
       if (!origin.startsWith("https://")) throw new Error("Telegram needs an https address, so run set-up on your live site or a deploy preview");
-      await tg("setWebhook", { url: `${origin}/api/capture/telegram`, secret_token: webhookSecret(), allowed_updates: ["message", "callback_query"], max_connections: 10 });
+      await tg("setWebhook", { url: `${origin}/tools/capture/telegram`, secret_token: webhookSecret(), allowed_updates: ["message", "callback_query"], max_connections: 10 });
       await tg("setMyCommands", { commands: [{ command: "help", description: "How it works" }] });
       const bot = await tg("getMe");
       botOk = true;
@@ -69,4 +69,4 @@ export default async (req) => {
   return page([...rows, ...views.map(([good, label, detail]) => [good, label, good ? "Added." : `${esc(detail)}. Capture still works; you can add this view by hand in Notion.`])], ready);
 };
 
-export const config = { path: "/api/capture/setup", method: "GET" };
+export const config = { path: "/tools/capture/setup", method: "GET" };

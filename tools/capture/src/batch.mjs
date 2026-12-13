@@ -121,7 +121,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.log(`${report.filter((r) => r.ok).length} filed, ${failed} not filed, ${report.filter((r) => r.skipped).length} skipped.`);
     if (failed) process.exitCode = 1;
   } else {
-    console.log("Usage: node netlify/capture/batch.mjs list|apply");
+    console.log("Usage: node tools/capture/src/batch.mjs list|apply");
     process.exitCode = 2;
   }
 }

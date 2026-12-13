@@ -1,6 +1,6 @@
 // Telegram webhook: every message to the bot arrives here.
-import { webhookSecret } from "../capture/config.mjs";
-import { handleUpdate } from "../capture/bot.mjs";
+import { webhookSecret } from "../../tools/capture/src/config.mjs";
+import { handleUpdate } from "../../tools/capture/src/bot.mjs";
 
 export default async (req, context) => {
   if (req.headers.get("x-telegram-bot-api-secret-token") !== webhookSecret()) {
@@ -17,4 +17,4 @@ export default async (req, context) => {
   return new Response("ok");
 };
 
-export const config = { path: "/api/capture/telegram", method: "POST" };
+export const config = { path: "/tools/capture/telegram", method: "POST" };

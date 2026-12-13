@@ -1,14 +1,14 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fakeServices, fakeFiling, fakeLink, filingCalls, PARENT } from "./helpers.mjs";
-import { config, webhookSecret } from "../config.mjs";
-import { resetNotionForTests, STATUS, ITEMS, COLLECTIONS } from "../notion.mjs";
-import { setFilingDepsForTests, splitShare, fileLeftovers } from "../filing.mjs";
-import { parseHtml, extractUrls, decodeEntities, coordsFromUrl } from "../link.mjs";
-import { buildContent } from "../ai.mjs";
-import { filedMessage, entryButtons, entryFromMessage } from "../format.mjs";
-import telegram from "../../functions/capture-telegram.mjs";
-import setup from "../../functions/capture-setup.mjs";
+import { config, webhookSecret } from "../src/config.mjs";
+import { resetNotionForTests, STATUS, ITEMS, COLLECTIONS } from "../src/notion.mjs";
+import { setFilingDepsForTests, splitShare, fileLeftovers } from "../src/filing.mjs";
+import { parseHtml, extractUrls, decodeEntities, coordsFromUrl } from "../src/link.mjs";
+import { buildContent } from "../src/ai.mjs";
+import { filedMessage, entryButtons, entryFromMessage } from "../src/format.mjs";
+import telegram from "../../../netlify/functions/capture-telegram.mjs";
+import setup from "../../../netlify/functions/capture-setup.mjs";
 
 let fakes;
 const pending = [];
@@ -20,11 +20,11 @@ before(() => {
   fakes = fakeServices();
   setFilingDepsForTests({ fileItem: fakeFiling(), fetchLink: fakeLink });
 });
-const runSetup = () => setup(new Request(`https://example.test/api/capture/setup?key=${process.env.CAPTURE_SECRET}`));
+const runSetup = () => setup(new Request(`https://example.test/tools/capture/setup?key=${process.env.CAPTURE_SECRET}`));
 after(() => fakes.restore());
 beforeEach(() => { fakes.telegram.length = 0; });
 
-const hook = (update, secret = webhookSecret()) => telegram(new Request("https://example.test/api/capture/telegram", {
+const hook = (update, secret = webhookSecret()) => telegram(new Request("https://example.test/tools/capture/telegram", {
   method: "POST", headers: { "x-telegram-bot-api-secret-token": secret },
   body: JSON.stringify({ update_id: updateId++, ...update }),
 }), context);
@@ -91,7 +91,7 @@ test("the filed message escapes HTML, and its buttons carry the Notion page", ()
 
 test("set-up needs the secret, creates both databases with their views, and connects Telegram", async () => {
   resetNotionForTests();
-  assert.equal((await setup(new Request("https://example.test/api/capture/setup?key=wrong"))).status, 401);
+  assert.equal((await setup(new Request("https://example.test/tools/capture/setup?key=wrong"))).status, 401);
   const html = await (await runSetup()).text();
   assert.match(html, /<h1>Ready<\/h1>/);
   assert.equal(fakes.notion.databases.size, 2);
@@ -111,7 +111,7 @@ test("set-up needs the secret, creates both databases with their views, and conn
   assert.ok(home.some((b) => b.type === "heading_2" && b.heading_2.rich_text[0].text.content === "Overview"));
   assert.deepEqual(views.filter((v) => v.create_database?.parent.page_id === PARENT).map((v) => v.name), ["New this week", "Collections", "Coming up"]);
   const hookCall = sent("setWebhook")[0];
-  assert.equal(hookCall.body.url, "https://example.test/api/capture/telegram");
+  assert.equal(hookCall.body.url, "https://example.test/tools/capture/telegram");
   assert.equal(hookCall.body.secret_token, webhookSecret());
   // Running it again reuses everything.
   const before = fakes.notion.views.size;

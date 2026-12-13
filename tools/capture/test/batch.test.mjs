@@ -8,12 +8,12 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fakeServices, fakeLink, PARENT } from "./helpers.mjs";
-import { webhookSecret } from "../config.mjs";
-import { ITEMS, COLLECTIONS, STATUS } from "../notion.mjs";
-import { setFilingDepsForTests, fileLeftovers } from "../filing.mjs";
-import { listBatch, applyBatch, setBatchDownloadForTests } from "../batch.mjs";
-import telegram from "../../functions/capture-telegram.mjs";
-import setup from "../../functions/capture-setup.mjs";
+import { webhookSecret } from "../src/config.mjs";
+import { ITEMS, COLLECTIONS, STATUS } from "../src/notion.mjs";
+import { setFilingDepsForTests, fileLeftovers } from "../src/filing.mjs";
+import { listBatch, applyBatch, setBatchDownloadForTests } from "../src/batch.mjs";
+import telegram from "../../../netlify/functions/capture-telegram.mjs";
+import setup from "../../../netlify/functions/capture-setup.mjs";
 
 process.env.CAPTURE_FILING = "batch";
 
@@ -22,7 +22,7 @@ const pending = [];
 const context = { waitUntil: (p) => pending.push(p) };
 const settle = async () => { while (pending.length) await pending.shift(); };
 let updateId = 1;
-const hook = (update) => telegram(new Request("https://example.test/api/capture/telegram", {
+const hook = (update) => telegram(new Request("https://example.test/tools/capture/telegram", {
   method: "POST", headers: { "x-telegram-bot-api-secret-token": webhookSecret() },
   body: JSON.stringify({ update_id: updateId++, ...update }),
 }), context);
@@ -47,7 +47,7 @@ before(async () => {
 after(() => fakes.restore());
 
 test("set-up explains batch filing", async () => {
-  const html = await (await setup(new Request(`https://example.test/api/capture/setup?key=${process.env.CAPTURE_SECRET}`))).text();
+  const html = await (await setup(new Request(`https://example.test/tools/capture/setup?key=${process.env.CAPTURE_SECRET}`))).text();
   assert.match(html, /<h1>Ready<\/h1>/);
   assert.match(html, /scheduled Claude Code task/);
 });

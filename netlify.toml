@@ -4,7 +4,7 @@
   command = "echo 'static site, no build step'"
   publish = "."
 
-# Capture: a Telegram bot that files what I share into Notion. Functions in
-# netlify/functions, shared code in netlify/capture. See netlify/capture/README.md.
+# Capture: a Telegram bot that files what I share into Notion. Its functions are in
+# netlify/functions; everything else is in tools/capture. See tools/capture/README.md.
 [functions]
   directory = "netlify/functions"
