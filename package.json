@@ -6,7 +6,9 @@
   "scripts": {
     "test": "node --test tools/capture/test/*.test.mjs",
     "batch:list": "NODE_USE_ENV_PROXY=1 NOTION_TOKEN=\"${NOTION_TOKEN:-added-by-proxy}\" node tools/capture/src/batch.mjs list",
-    "batch:apply": "NODE_USE_ENV_PROXY=1 NOTION_TOKEN=\"${NOTION_TOKEN:-added-by-proxy}\" node tools/capture/src/batch.mjs apply"
+    "batch:apply": "NODE_USE_ENV_PROXY=1 NOTION_TOKEN=\"${NOTION_TOKEN:-added-by-proxy}\" node tools/capture/src/batch.mjs apply",
+    "profile:list": "NODE_USE_ENV_PROXY=1 NOTION_TOKEN=\"${NOTION_TOKEN:-added-by-proxy}\" node tools/capture/src/profile.mjs list",
+    "profile:apply": "NODE_USE_ENV_PROXY=1 NOTION_TOKEN=\"${NOTION_TOKEN:-added-by-proxy}\" node tools/capture/src/profile.mjs apply"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",
