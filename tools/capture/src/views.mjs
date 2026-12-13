@@ -160,20 +160,26 @@ async function ensureOverview(items, collections, report) {
   try { page = (await n.blocks.children.list({ block_id: config.notionPageId, page_size: 100 })).results; } catch (e) { report.push([false, "Overview", e.message]); return; }
   const has = page.some((b) => b.type === "heading_2" && b.heading_2.rich_text.map((t) => t.plain_text ?? t.text?.content).join("") === OVERVIEW_HEADING);
   if (has) return;
+  // The overview goes straight after the Items database, with its views in order under it.
+  const afterItems = page.some((b) => b.id.replace(/-/g, "") === items.database.replace(/-/g, "")) ? { position: { type: "after_block", after_block: { id: items.database } } } : {};
+  let heading;
   try {
-    await n.blocks.children.append({ block_id: config.notionPageId, children: [{ type: "heading_2", heading_2: { rich_text: text(OVERVIEW_HEADING) } }] });
+    await n.blocks.children.append({ block_id: config.notionPageId, ...afterItems, children: [{ type: "heading_2", heading_2: { rich_text: text(OVERVIEW_HEADING) } }] });
+    const now = (await n.blocks.children.list({ block_id: config.notionPageId, page_size: 100 })).results;
+    heading = now.find((b) => b.type === "heading_2" && b.heading_2.rich_text.map((t) => t.plain_text ?? t.text?.content).join("") === OVERVIEW_HEADING);
   } catch (e) { report.push([false, "Overview", e.message]); return; }
-  const here = { create_database: { parent: { type: "page_id", page_id: config.notionPageId } } };
+  const here = { create_database: { parent: { type: "page_id", page_id: config.notionPageId }, position: { type: "after_block", block_id: heading.id } } };
   const p = items.properties;
   const linked = [
-    [items, { name: "New this week", type: "gallery", filter: { property: "Sent", date: { on_or_after: "one_week_ago" } }, sorts: [{ property: "Sent", direction: "descending" }],
-      configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, CARDS["New this week"]) } }],
     [collections, { name: "Collections", type: "gallery", filter: { property: "Status", select: { does_not_equal: COLLECTION_STATUS.retired } },
       sorts: collections.properties["Last added"] ? [{ property: "Last added", direction: "descending" }] : undefined, configuration: collectionGalleryConfig(collections.properties) }],
+    [items, { name: "New this week", type: "gallery", filter: { property: "Sent", date: { on_or_after: "one_week_ago" } }, sorts: [{ property: "Sent", direction: "descending" }],
+      configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, CARDS["New this week"]) } }],
     [items, { name: "Coming up", type: "calendar", filter: { property: "Due", date: { is_not_empty: true } },
       configuration: { type: "calendar", date_property_id: p.Due?.id, view_range: "week", properties: ids(p, ["Category"]) } }],
   ];
-  for (const [target, v] of linked) {
+  // Each goes straight under the heading, so they're made last first.
+  for (const [target, v] of [...linked].reverse()) {
     try {
       await n.views.create({ data_source_id: target.ds, ...v, ...here });
       report.push([true, `Overview: ${v.name}`, null]);

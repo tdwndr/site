@@ -143,7 +143,11 @@ test("set-up needs the secret, creates both databases with their views, and conn
   assert.equal(home[3].type, "child_database");
   assert.deepEqual(fakes.notion.views.get(home[3].linked_view).filter, { property: "Status", select: { equals: STATUS.toFile } });
   assert.ok(home.some((b) => b.type === "heading_2" && b.heading_2.rich_text[0].text.content === "Overview"));
-  assert.deepEqual(views.filter((v) => v.create_database?.parent.page_id === PARENT).map((v) => v.name), ["To file", "New this week", "Collections", "Coming up"]);
+  // On the page: the overview's views in order, Collections first.
+  const linkedOnPage = home.filter((b) => b.linked_view).map((b) => fakes.notion.views.get(b.linked_view).name);
+  assert.deepEqual(linkedOnPage, ["To file", "Collections", "New this week", "Coming up"]);
+  const overviewAt = home.findIndex((b) => b.heading_2?.rich_text[0].text.content === "Overview");
+  assert.equal(home[overviewAt + 1].linked_view && fakes.notion.views.get(home[overviewAt + 1].linked_view).name, "Collections");
   const hookCall = sent("setWebhook")[0];
   assert.equal(hookCall.body.url, "https://example.test/tools/capture/telegram");
   assert.equal(hookCall.body.secret_token, webhookSecret());
