@@ -4,7 +4,7 @@
   command = "echo 'static site, no build step'"
   publish = "."
 
-# Butler (/butler/): its server side lives in netlify/functions, with shared code in
-# netlify/butler. See netlify/butler/README.md.
+# Butler, the Telegram bot that files what you share into Notion: functions in
+# netlify/functions, shared code in netlify/butler. See netlify/butler/README.md.
 [functions]
   directory = "netlify/functions"

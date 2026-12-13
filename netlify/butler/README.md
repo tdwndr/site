@@ -1,80 +1,94 @@
 # Butler
 
-A personal inbox for everything you come across. Send it a link, screenshot, photo, receipt, PDF, voice note, location or a note to self, from any app on your phone. It saves the item straight away. Then Claude reads it, works out what it is, writes a title and a short summary, picks out the useful details (totals, dates, places, prices) and files it. You can find it again in Telegram or at `/butler/`.
-
-## How it fits together
+Share anything to a Telegram bot and find it filed in Notion. Links, screenshots, photos, receipts, PDFs, voice notes, locations and notes to self all work. Each one is saved to a Notion database straight away. Then Claude reads it, works out what it is, gives it a clear title and a short summary, picks out the useful details (totals, dates, places, prices) and files it under a category.
 
 ```
-Phone share sheet ──► Telegram bot ───────────┐
-iPhone Shortcut ────► /api/butler/capture ────┼─► saved (Netlify Blobs) ─► filed by Claude ─► reply in Telegram
-Android share sheet ► /api/butler/capture ────┤                                          └─► web archive /butler/
-Bookmarklet ────────► /butler/?url=… ─────────┘
+Any app → Share → Telegram bot → Netlify function → Notion database "Butler"
+                                        │
+                                        └─ Claude reads the link, image or PDF and fills in the details
 ```
 
-- **Storage:** Netlify Blobs (store `butler`). Each item has its own blob, and there's a small index per month so listing and searching are quick. Uploaded files are stored with their item.
-- **Filing:** `ai.mjs` sends the item (with the page text, the image or the PDF) to Claude and gets back structured output. Uses `claude-opus-5-5` at low effort by default.
-- **Queue:** Items are saved first and filed afterwards, so nothing is lost if Claude or a website is slow. The worker runs straight after each share, starts a fresh run for long batches, and `butler-sweep` runs every 10 minutes to pick up anything left over and repair the index.
-- **Check-ins:** `butler-checkin` messages you at 8am (your time zone) when something is due. On Sundays it sends a weekly round-up: what you saved, what's coming up, the oldest things on your reading pile, and receipts this month.
+## What you get in Notion
 
-| File | What it does |
+A database called **Butler**, created for you inside a page you choose. Each entry has:
+
+| Property | What's in it |
 |---|---|
-| `netlify/functions/butler-telegram.mjs` | Telegram webhook |
-| `netlify/functions/butler-capture.mjs` | Shortcut, Android, bookmarklet and web saves |
-| `netlify/functions/butler-api.mjs` | The web archive's API |
-| `netlify/functions/butler-login.mjs` | Web sign-in (rate limited) |
-| `netlify/functions/butler-work.mjs` | Continues long filing batches |
-| `netlify/functions/butler-sweep.mjs` | Every 10 minutes: repair the index and file leftovers |
-| `netlify/functions/butler-checkin.mjs` | Morning reminders and the Sunday round-up |
-| `butler/index.html` | The web archive (installable on your Home Screen) |
+| Name | A clear title: the article, product, place or merchant |
+| Status | Filing → Inbox → Done (or “Couldn’t file”) |
+| Category | Read later, Watch, Listen, Buy, Receipts, Places, Recipes, Events, To-do, Ideas, Reference, Notes |
+| Summary | One or two sentences, written by Claude |
+| Why | Your reason, taken from your caption (“for Sam”) |
+| Tags | A few tags to help you find it |
+| Link | The link you shared |
+| Due | When you asked to be reminded, or the event date |
+| Amount, Currency | Receipt totals and product prices |
+| Saved | When you shared it |
 
-## Set-up (about 10 minutes)
+Inside each entry: the photo or file you shared, your original message, and any details such as an address or booking reference.
 
-1. **Netlify environment variables** (Site configuration → Environment variables):
+Useful views to add in Notion: **Inbox** (Status is Inbox, grouped by Category), **Reading list** (Category is Read later), **Receipts** (Category is Receipts, with the Amount column set to show the sum) and **Coming up** (Due is on or after today, as a calendar).
+
+## Set-up (about 15 minutes)
+
+1. **Notion integration.** Go to notion.so/profile/integrations and choose **New integration**. Pick your workspace, keep the type as Internal, and save. Copy the **Internal Integration Secret**.
+2. **Notion page.** Create a page for the butler (for example, “Butler”). In its ••• menu, choose **Connections** and add your integration. Copy the page's link.
+3. **Telegram bot.** In Telegram, message @BotFather, send `/newbot` and follow the steps. Copy the token.
+4. **Netlify environment variables** (Site configuration → Environment variables):
 
    | Variable | Value |
    |---|---|
    | `ANTHROPIC_API_KEY` | An API key from console.anthropic.com |
-   | `BUTLER_SECRET` | A long random string. Run `openssl rand -hex 32` to make one. Every other key comes from it. |
-   | `BUTLER_PASSWORD` | The password for the web archive |
-   | `TELEGRAM_BOT_TOKEN` | From @BotFather (step 2) |
-   | `TELEGRAM_OWNER_ID` | Your Telegram user ID (step 4) |
-   | `BUTLER_URL` | Optional. The site address if it isn't Netlify's main URL, for example `https://tedw.co.uk` |
-   | `BUTLER_TIMEZONE` | Optional. Defaults to `Europe/London` |
-   | `BUTLER_MODEL` | Optional. Defaults to `claude-opus-5-5`. `claude-haiku-5-5` costs about 40× less per item if you want to save money. |
+   | `NOTION_TOKEN` | The integration secret from step 1 |
+   | `NOTION_PAGE_ID` | The page link from step 2 (the whole link is fine) |
+   | `TELEGRAM_BOT_TOKEN` | The token from step 3 |
+   | `BUTLER_SECRET` | A long random string. Run `openssl rand -hex 32` to make one. |
+   | `BUTLER_MODEL` | Optional. Defaults to `claude-opus-5-5`. `claude-haiku-5-5` costs about 40× less per item. |
+   | `BUTLER_TIMEZONE` | Optional. Defaults to `Europe/London`, for words like “Friday”. |
 
-2. **Make the bot:** in Telegram, message @BotFather, send `/newbot` and copy the token into `TELEGRAM_BOT_TOKEN`. Redeploy.
-3. **Connect it:** open `/butler/`, sign in, choose **Set up sharing**, then press **Connect Telegram**. This registers the webhook with a secret, so only Telegram can call it.
-4. **Claim it:** send your bot any message. It replies with your Telegram ID. Add that as `TELEGRAM_OWNER_ID` and redeploy. From then on the bot only answers you.
-5. **Make it one tap:** pin the bot's chat in Telegram so it's first in the share sheet. On iPhone, Telegram also suggests recent chats at the top of the share sheet.
-
-Optional extras are explained under **Set up sharing** on `/butler/`: an iPhone Shortcut that saves without opening Telegram, a bookmarklet for desktop browsers, and Android's share sheet (install `/butler/` to your Home Screen).
+5. **Deploy**, then open `https://<your site>/api/butler/setup?key=<BUTLER_SECRET>`. It checks each setting, creates the Butler database in your page and connects the bot. Run it again any time: it's safe to repeat.
+6. **Claim the bot.** Send it any message. It replies with your Telegram ID. Add that as `TELEGRAM_OWNER_ID`, then redeploy. From then on the bot only answers you.
+7. **Make sharing one tap.** Pin the bot's chat in Telegram. On iPhone, recent Telegram chats appear at the top of the share sheet.
 
 ## Using it
 
-- **Share anything** to the bot. Add a caption to say why ("for Sam", "remind me Friday"), and the butler records it and sets a reminder date.
-- **Closing lots of tabs:** in Safari's tab overview, long-press a tab group and choose **Copy Links**, then paste into the bot. Each link is filed separately.
-- **Reply** to any of the bot's messages to add a note. The item is filed again with your note taken into account.
-- **Buttons** under each filed item: Mark done, Move (choose a category), Delete.
-- **Commands:** `/find ramen`, `/recent`, `/todo`, `/week`, `/archive`.
+- **Share anything** to the bot. Add a caption to say why (“for Sam”, “remind me Friday”).
+- **Closing lots of tabs:** in Safari's tab overview, long-press a tab group and choose **Copy Links**, then paste the list into the bot. Each link becomes its own entry.
+- **The bot replies** with what it filed, plus **Mark done**, **Delete** and **Open in Notion** buttons. Deleted entries go to Notion's trash.
+- **Reply** to any of the bot's messages to add a note to that entry.
+- **Search and browse** in Notion.
 
-Categories: Read later, Watch, Listen, Buy, Receipts, Places, Recipes, Events, To-do, Ideas, Reference, Notes.
+## How it works
+
+| File | What it does |
+|---|---|
+| `netlify/functions/butler-telegram.mjs` | Telegram webhook. Answers straight away and files in the background. |
+| `netlify/functions/butler-sweep.mjs` | Every 5 minutes: files anything left in “Filing” (the end of a long list of links, or if Claude was briefly unavailable) |
+| `netlify/functions/butler-setup.mjs` | The one-time set-up page |
+| `netlify/butler/notion.mjs` | Creates the database and reads and writes entries |
+| `netlify/butler/ai.mjs` | Asks Claude to file an entry (structured output) |
+| `netlify/butler/link.mjs` | Reads web pages: title, description, main text, recipe and product data |
+
+Each entry is saved to Notion before Claude sees it, so nothing is lost if a step fails. Files go into Notion through its upload API. If Notion won't take a file (free workspaces allow up to 5 MB), the entry is still saved and filed, with a note saying the file stayed in Telegram.
 
 ## Costs
 
-Personal volumes should fit within Netlify's included allowance for Functions and Blobs, but check your plan. Claude is billed per item: with Opus 5.5 at low effort, a typical link or screenshot should cost around 2 to 4p, and long PDFs more. Haiku 5.5 is much cheaper (set `BUTLER_MODEL`).
+- **Notion:** the free plan works.
+- **Telegram:** free.
+- **Netlify:** personal volumes should fit within the included allowance, but check your plan.
+- **Claude:** billed per item. With Opus 5.5 at low effort, a typical link or screenshot should cost around 2 to 4p; long PDFs cost more.
 
-## Privacy and security
+## Privacy
 
-- Only your Telegram account can use the bot. The webhook checks Telegram's secret header.
-- The archive needs your password. Sessions last 180 days in an HttpOnly cookie, and sign-in is rate limited.
-- The Shortcut token can add items but can't read them. Change `BUTLER_SECRET` to revoke it. That also signs you out everywhere, and you'll need to press Connect Telegram again.
-- Pages and files you send are passed to Anthropic's API for filing. Nothing is public: `/butler/` is marked noindex and shows nothing without signing in.
+- Only your Telegram account can use the bot, and the webhook checks a secret that only Telegram knows.
+- The set-up page needs your `BUTLER_SECRET`.
+- Shared pages and files are sent to Anthropic's API to be filed, and stored in your Notion workspace.
 
 ## Developing
 
 ```
 npm install
-npm test      # runs against a local Netlify Blobs server, with Claude and Telegram stubbed
+npm test   # an in-memory Notion and Telegram, and canned filing: no accounts needed
 ```
 
-`netlify dev` runs the whole thing locally. Telegram needs a public https address for its webhook, so test the bot on a deploy preview or the live site.
+Telegram needs a public https address for its webhook, so test the bot on a Netlify deploy preview or the live site. Run the set-up page on whichever address you're testing: the bot follows the last one you ran it on.

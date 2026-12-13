@@ -23,12 +23,3 @@
   Cache-Control: public, max-age=31536000, immutable
 /tools/run/fonts/*
   Cache-Control: public, max-age=31536000, immutable
-
-/butler/*
-  X-Robots-Tag: noindex, nofollow
-/butler/
-  Cache-Control: no-cache
-/butler/index.html
-  Cache-Control: no-cache
-/butler/fonts/*
-  Cache-Control: public, max-age=31536000, immutable

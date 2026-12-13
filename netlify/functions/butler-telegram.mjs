@@ -1,20 +1,16 @@
 // Telegram webhook: every message to the bot arrives here.
-import { keys, useRequestOrigin } from "../butler/config.mjs";
+import { webhookSecret } from "../butler/config.mjs";
 import { handleUpdate } from "../butler/bot.mjs";
-import { firstTime } from "../butler/store.mjs";
-import { workThenChain } from "../butler/worker.mjs";
 
 export default async (req, context) => {
-  useRequestOrigin(req);
-  if (req.headers.get("x-telegram-bot-api-secret-token") !== keys.telegramWebhook) {
+  if (req.headers.get("x-telegram-bot-api-secret-token") !== webhookSecret()) {
     return new Response("Not allowed", { status: 401 });
   }
   const update = await req.json().catch(() => null);
-  if (!update?.update_id) return new Response("ok");
-  // Telegram re-sends an update if we were slow to answer; handle each one once.
-  if (!(await firstTime(`tg-update-${update.update_id}`))) return new Response("ok");
+  if (!update) return new Response("ok");
   try {
-    if (await handleUpdate(update)) context.waitUntil(workThenChain());
+    // Answer Telegram quickly and file in the background, so it doesn't send the message again.
+    await handleUpdate(update, (work) => context.waitUntil(work.catch((e) => console.error("Filing failed", e))));
   } catch (e) {
     console.error("Telegram update failed", e);
   }
