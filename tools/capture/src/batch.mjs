@@ -16,6 +16,7 @@ import { Filing, FILING_RULES } from "./rules.mjs";
 import { itemsFromMessages, listCollections, logRun, readEntry, sessionItems, STATUS, unsortedItems, waitingItems } from "./notion.mjs";
 import { applyFiling } from "./filing.mjs";
 import { refreshBriefing } from "./digest.mjs";
+import { profileForFiling } from "./profile.mjs";
 
 const EXT = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "application/pdf": "pdf" };
 let download = async (src) => new Uint8Array(await (await fetch(src, { signal: AbortSignal.timeout(30000) })).arrayBuffer());
@@ -67,10 +68,11 @@ export async function listBatch(dir, { limit = 25 } = {}) {
   }
   const batch = {
     today: localDate(),
-    howTo: "File each item following `rules`, and write filings.json next to this file. Each filing must match `filingSchema`. Resolve relative dates (\"Friday\") against the item's own `sent` date, not today.",
+    howTo: "File each item following `rules`, and write filings.json next to this file. Each filing must match `filingSchema`. Resolve relative dates (\"Friday\") against the item's own `sent` date, not today. `profile` is what's known about the person: use it for collections and guesses. Their corrections and anything marked \"Confirmed by you\" or \"Wrong\" are their own word.",
     rules: FILING_RULES,
     filingSchema: z.toJSONSchema(Filing),
     collections: await listCollections(),
+    profile: await profileForFiling().catch(() => []),
     recentUnsorted: await unsortedItems({ limit: 40 }),
     items,
   };

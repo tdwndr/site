@@ -2,7 +2,7 @@
 // calendar of what's coming up, and an overview on the home page. All of this is best
 // effort: if Notion refuses a view, capture and filing carry on as normal.
 import { config, KIND_LABELS } from "./config.mjs";
-import { COLLECTION_STATUS, COLLECTIONS, ensureDatabases, ITEMS, notion, STATUS, text } from "./notion.mjs";
+import { COLLECTION_STATUS, COLLECTIONS, ensureDatabases, INFERENCE, ITEMS, notion, PROFILE, STATUS, text } from "./notion.mjs";
 
 export const OVERVIEW_HEADING = "Overview";
 export const TO_FILE_HEADING = "To file";
@@ -49,6 +49,19 @@ function itemViews(p) {
   return views.filter((v) => (v.needs ?? []).every((n) => p[n]));
 }
 
+// The profile: what's current, by kind, with the evidence a click away.
+function profileViews(p) {
+  const live = { or: [{ property: "Status", select: { equals: INFERENCE.current } }, { property: "Status", select: { equals: INFERENCE.confirmed } }] };
+  return [
+    { name: "Current", type: "table", filter: live, sorts: [{ property: "Last seen", direction: "descending" }],
+      configuration: { type: "table", properties: ids(p, ["Inference", "Kind", "Confidence", "Basis", "Evidence", "Last seen", "Your correction"]) } },
+    { name: "By kind", type: "board", filter: live,
+      configuration: { type: "board", group_by: { type: "select", property_id: p.Kind?.id, sort: { type: "manual" }, hide_empty_groups: true }, properties: ids(p, ["Confidence", "Basis"]) } },
+    { name: "Everything", type: "table", sorts: [{ property: "Status", direction: "ascending" }],
+      configuration: { type: "table", properties: ids(p, ["Inference", "Status", "Kind", "Confidence", "First seen", "Last seen", "Your correction"]) } },
+  ];
+}
+
 const collectionGalleryConfig = (p) => ({ type: "gallery", cover: { type: "page_cover" }, cover_size: "large", cover_aspect: "cover", properties: ids(p, ["Area", "Summary", "Item count"]) });
 
 async function existingViewNames(ds) {
@@ -84,8 +97,9 @@ async function addViews(target, label, views, report) {
 // views are matched by name, and the overview by its heading. Returns what happened.
 export async function ensureViews() {
   const report = [];
-  const { items, collections } = await ensureDatabases();
+  const { items, collections, profile } = await ensureDatabases();
   await addViews(items, ITEMS, itemViews(items.properties), report);
+  await addViews(profile, PROFILE, profileViews(profile.properties), report);
   await addViews(collections, COLLECTIONS, [
     { name: "Gallery", type: "gallery", sorts: collections.properties["Last added"] ? [{ property: "Last added", direction: "descending" }] : undefined, configuration: collectionGalleryConfig(collections.properties) },
   ], report);

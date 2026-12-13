@@ -19,7 +19,11 @@ The bot saves each item to Notion straight away and marks it **To file**. A few 
 5. Run `npm run batch:apply`.
    - If an item is "Not filed" because its filing doesn't match the schema, fix that filing and run `npm run batch:apply` again. Items already filed are skipped.
 6. Run `npm run batch:list` again. If more items are waiting (it lists 25 at a time), file them the same way. Stop after four rounds.
-7. Finish with a short summary: how many items were filed, any new collections, and anything not filed and why.
+7. If anything was filed, update the profile:
+   - Run `npm run profile:list`.
+   - Read `.batch/profile.json`, and update the profile by its `rules`. Write `.batch/profile-updates.json` matching `updatesSchema`. Write `{ "updates": [] }` if nothing has changed.
+   - Run `npm run profile:apply`.
+8. Finish with a short summary: how many items were filed, any new collections, and anything not filed and why.
 
 ## Filing in a batch
 
@@ -31,6 +35,8 @@ The bot saves each item to Notion straight away and marks it **To file**. A few 
 - **Sent with:** `sentWith` lists items from the same share. They share its purpose.
 - **Sessions:** `sameSession` lists what else was sent within a few minutes. It's often unrelated, so treat it as weak context only.
 - **Notes:** `notes` were added later by replying to the item in Telegram. They count as the person's own words.
+- **Profile:** `profile` is what's known about the person. Use it to file and guess better. Their corrections and anything marked "Confirmed by you" or "Wrong" are their own word.
+- **Updating the profile:** inferences rest on evidence (item ids) and the counts in `stats`. Fewer, truer inferences beat many weak ones. Never contradict something the person confirmed, marked Wrong or corrected.
 
 ## Rules for the task
 

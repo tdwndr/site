@@ -6,6 +6,11 @@ import { AREAS, config, KIND_LABELS, localIso, sessionLabel } from "./config.mjs
 
 export const ITEMS = "Items";
 export const COLLECTIONS = "Collections";
+export const PROFILE = "Profile";
+export const PROFILE_KINDS = ["Interest", "Preference", "Habit", "Project", "Person", "Work theme"];
+export const CONFIDENCE = ["Low", "Medium", "High"];
+// "Confirmed by you" and "Wrong" are set by the person, and nothing ever overrides them.
+export const INFERENCE = { current: "Current", fading: "Fading", retired: "Retired", confirmed: "Confirmed by you", wrong: "Wrong" };
 export const STATUS = { filing: "Filing", toFile: "To file", inbox: "Inbox", done: "Done", failed: "Couldn’t file" };
 export const DETAILS_HEADING = "Page details";
 export const COLLECTION_STATUS = { active: "Active", retired: "Retired" };
@@ -53,6 +58,21 @@ export const ITEM_PROPERTIES = {
   // Which Telegram message it came from, and when to the second (Notion keeps dates to
   // the minute): "1234@1765657080". Ties a comment to its share and a reply to its item.
   "Telegram message": { rich_text: {} },
+};
+
+// The profile: inferences about the person, each with its evidence.
+export const PROFILE_PROPERTIES = {
+  Inference: { title: {} },
+  Kind: { select: { options: PROFILE_KINDS.map((name, i) => ({ name, color: ["blue", "purple", "yellow", "green", "pink", "orange"][i] })) } },
+  Confidence: { select: { options: CONFIDENCE.map((name, i) => ({ name, color: ["gray", "yellow", "green"][i] })) } },
+  Status: { select: { options: [
+    { name: INFERENCE.current, color: "green" }, { name: INFERENCE.fading, color: "yellow" }, { name: INFERENCE.retired, color: "gray" },
+    { name: INFERENCE.confirmed, color: "blue" }, { name: INFERENCE.wrong, color: "red" },
+  ] } },
+  Basis: { rich_text: {} },
+  "Your correction": { rich_text: {} },
+  "First seen": { date: {} },
+  "Last seen": { date: {} },
 };
 
 // Added separately, so a workspace that refuses one of them still gets everything else.
@@ -138,7 +158,10 @@ export async function ensureDatabases() {
   collections.properties = (await notion().dataSources.retrieve({ data_source_id: collections.ds })).properties;
   if (collections.properties.Items) await addOptional(collections, COLLECTIONS, COLLECTION_ROLLUPS, notes);
   else notes.push("Collections has no Items relation, so item counts are off. Re-add the Collection relation in Items.");
-  dbs = { items, collections, notes };
+  const profile = await ensureOne(found[PROFILE], PROFILE, PROFILE_PROPERTIES, notes);
+  // One-way, so items don't grow a "Profile" property.
+  await addOptional(profile, PROFILE, { Evidence: { relation: { data_source_id: items.ds, single_property: {} } } }, notes);
+  dbs = { items, collections, profile, notes };
   return dbs;
 }
 

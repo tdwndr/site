@@ -88,6 +88,25 @@ Collections are themes that last, such as “Lisbon trip”, “Kitchen renovati
 
 Single passing items stay out of collections. Most things won't be in one, and that's fine.
 
+### Profile
+
+A running set of inferences about you, built from what you save and when. It's used to file and guess better. It's never sent anywhere and never notifies you: it's a database on your Capture page, to read, correct or delete from whenever you like.
+
+| Property | What it holds |
+|---|---|
+| Inference | One plain sentence, such as “Sophie: gift ideas” or “Saves shopping finds on Sunday evenings” |
+| Kind | Interest, Preference, Habit, Project, Person or Work theme |
+| Confidence | Low, Medium or High |
+| Basis | What the evidence shows, in one line |
+| Evidence | The items it rests on |
+| First seen, Last seen | The dates of its earliest and latest evidence |
+| Status | Current, Fading (nothing new for 45 days), Retired (120 days), or your own: Confirmed by you or Wrong |
+| Your correction | Write here to correct it. Your words are taken as fact. |
+
+Your word is final. Setting Status to **Wrong** stops it being inferred again, a **correction** is treated as fact, and **Confirmed by you** keeps its wording. To remove one, delete the row. Health, money, relationships and beliefs are recorded only as what you saved, never as judgements, and nothing is inferred about other people beyond how they relate to what you saved.
+
+The evening batch updates it after filing, and each change goes in the Filing log. Views: **Current**, **By kind** and **Everything**.
+
 ### Views
 
 Set-up adds these views. If Notion refuses one, set-up says so and everything else still works. You can add a missing view by hand.
@@ -164,6 +183,7 @@ A link from a Maps app's share button often has the coordinates in it.
 | `netlify/functions/capture-sweep.mjs` | Runs every 5 minutes. Files anything left in “Filing”, such as the end of a long list of links, or items from a moment when Claude was unavailable. |
 | `netlify/functions/capture-setup.mjs` | The set-up page |
 | `tools/capture/src/notion.mjs` | Creates the databases, and reads and writes items, sessions and collections |
+| `tools/capture/src/profile.mjs` | The profile: lists the evidence for the batch, and writes its updates (`npm run profile:list`, `profile:apply`) |
 | `tools/capture/src/digest.mjs` | The morning nudge and the weekly message (`netlify/functions/capture-nudge.mjs`, `capture-weekly.mjs`) |
 | `tools/capture/src/views.mjs` | Creates the galleries, board, map, calendar and overview |
 | `tools/capture/src/filing.mjs` | Saves, then files: covers, places, collections |
