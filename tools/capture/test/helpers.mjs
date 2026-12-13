@@ -85,6 +85,14 @@ export function fakeServices() {
   async function notionApi(method, path, body, query) {
     notion.calls.push({ method, path, body });
     let m;
+    if ((m = path.match(/^blocks\/([\w-]+)$/)) && method === "DELETE") {
+      const id = norm(m[1]);
+      for (const list of notion.blocks.values()) {
+        const i = list.findIndex((b) => b.id === id);
+        if (i >= 0) list.splice(i, 1);
+      }
+      return json({ id, archived: true });
+    }
     if ((m = path.match(/^blocks\/([\w-]+)\/children$/))) {
       const id = norm(m[1]);
       // Like Notion, uploaded files read back as temporary file URLs.

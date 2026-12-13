@@ -623,3 +623,33 @@ export async function addedSince(iso) {
 }
 
 export const markReminded = (pageId, isoDate) => notion().pages.update({ page_id: pageId, properties: { Reminded: { date: { start: isoDate } } } });
+
+// ---------- briefing ----------
+
+export const BRIEFING = "Briefing";
+
+// Replaces the briefing at the top of the home page: a blue callout, so it stands
+// apart from everything else. `children` are the blocks inside it.
+export async function writeBriefing(subtitle, children) {
+  const n = notion();
+  const home = (await n.blocks.children.list({ block_id: config.notionPageId, page_size: 100 })).results;
+  for (const b of home) {
+    if (b.type === "callout" && plain({ rich_text: b.callout.rich_text }).startsWith(BRIEFING)) await n.blocks.delete({ block_id: b.id });
+  }
+  await n.blocks.children.append({
+    block_id: config.notionPageId,
+    position: { type: "start" },
+    children: [{
+      type: "callout",
+      callout: {
+        rich_text: [
+          { type: "text", text: { content: BRIEFING }, annotations: { bold: true } },
+          { type: "text", text: { content: `  ${subtitle}` }, annotations: { color: "gray" } },
+        ],
+        icon: { type: "emoji", emoji: "📌" },
+        color: "blue_background",
+        children: children.slice(0, 60),
+      },
+    }],
+  });
+}

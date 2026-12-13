@@ -15,6 +15,7 @@ import { AREAS, KIND_LABELS, localDate, sessionLabel } from "./config.mjs";
 import { Filing, FILING_RULES } from "./rules.mjs";
 import { itemsFromMessages, listCollections, logRun, readEntry, sessionItems, STATUS, unsortedItems, waitingItems } from "./notion.mjs";
 import { applyFiling } from "./filing.mjs";
+import { refreshBriefing } from "./digest.mjs";
 
 const EXT = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "application/pdf": "pdf" };
 let download = async (src) => new Uint8Array(await (await fetch(src, { signal: AbortSignal.timeout(30000) })).arrayBuffer());
@@ -100,6 +101,7 @@ export async function applyBatch(dir) {
     }
   }
   if (report.some((r) => !r.skipped)) await logRun(...recap(report)).catch((e) => console.warn("Couldn't write the filing log:", e.message));
+  await refreshBriefing().catch((e) => console.warn("Couldn't update the briefing:", e.message));
   return report;
 }
 

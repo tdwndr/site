@@ -6,6 +6,7 @@ import { databaseUrl, ensureDatabases } from "../../tools/capture/src/notion.mjs
 import { ensureViews } from "../../tools/capture/src/views.mjs";
 import { tg } from "../../tools/capture/src/telegram.mjs";
 import { fillMissingCovers } from "../../tools/capture/src/filing.mjs";
+import { refreshBriefing } from "../../tools/capture/src/digest.mjs";
 
 const esc = (s = "") => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -44,6 +45,8 @@ export default async (req) => {
       views = await ensureViews().catch((e) => [[false, "Views", e.message]]);
       // Preview images missed earlier, found again. Nice to have, like the views.
       const covers = await fillMissingCovers({ budgetMs: 12_000 }).catch(() => null);
+      const briefed = await refreshBriefing().then(() => true, (e) => e.message);
+      views.push([briefed === true, "Briefing", briefed === true ? "At the top of your page." : esc(briefed)]);
       if (covers?.added) views.push([true, "Covers", `Found ${covers.added} preview image${covers.added === 1 ? "" : "s"} that were missing.`]);
     } catch (e) {
       rows.push([false, "Notion", `Couldn’t reach your page: ${esc(e.message)}. Check the page is connected to your integration (••• menu → Connections).`]);

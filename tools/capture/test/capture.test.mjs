@@ -136,10 +136,12 @@ test("set-up needs the secret, creates both databases with their views, and conn
   assert.equal(views.find((v) => v.name === "By area").configuration.group_by.property_id, items.properties.Area.id);
   assert.equal(views.find((v) => v.name === "Places").configuration.map_by, items.properties.Place.id);
   const home = fakes.notion.blocks.get(PARENT);
-  // What's waiting to be filed comes first on the home page.
-  assert.equal(home[0].heading_2.rich_text[0].text.content, "To file");
-  assert.equal(home[2].type, "child_database");
-  assert.deepEqual(fakes.notion.views.get(home[2].linked_view).filter, { property: "Status", select: { equals: STATUS.toFile } });
+  // The briefing comes first, in a blue callout, then what's waiting to be filed.
+  assert.equal(home[0].type, "callout");
+  assert.equal(home[0].callout.color, "blue_background");
+  assert.equal(home[1].heading_2.rich_text[0].text.content, "To file");
+  assert.equal(home[3].type, "child_database");
+  assert.deepEqual(fakes.notion.views.get(home[3].linked_view).filter, { property: "Status", select: { equals: STATUS.toFile } });
   assert.ok(home.some((b) => b.type === "heading_2" && b.heading_2.rich_text[0].text.content === "Overview"));
   assert.deepEqual(views.filter((v) => v.create_database?.parent.page_id === PARENT).map((v) => v.name), ["To file", "New this week", "Collections", "Coming up"]);
   const hookCall = sent("setWebhook")[0];
@@ -152,6 +154,7 @@ test("set-up needs the secret, creates both databases with their views, and conn
   await runSetup();
   assert.equal(fakes.notion.databases.size, 2);
   assert.equal(fakes.notion.views.size, before);
+  assert.equal(fakes.notion.blocks.get(PARENT).filter((b) => b.type === "callout").length, 1, "the briefing is replaced, not added again");
   assert.ok(gallery.configuration.properties.some((x) => x.property_id === items.properties.Source.id));
 });
 
