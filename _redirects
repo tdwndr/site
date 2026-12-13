@@ -6,3 +6,10 @@
 /tools/ds/* /404.html 404!
 /tools/run/description.txt /404.html 404!
 # tools:end
+
+# Capture's code and notes are deployed as functions, never served as pages.
+/netlify /404.html 404!
+/netlify/* /404.html 404!
+/node_modules/* /404.html 404!
+/package.json /404.html 404!
+/package-lock.json /404.html 404!
