@@ -23,7 +23,7 @@ Any app → Share → Telegram bot → Netlify function → Notion: Items, Colle
 | | Batch (the default without a Claude API key) | Instant |
 |---|---|---|
 | Who files | A scheduled Claude Code task, every evening | The Claude API, as each item arrives |
-| Cost | Covered by your Claude plan (it uses some of your usage allowance) | Billed per item: a fraction of a penny on Haiku 5.5, a few pence on Opus 5.5 |
+| Cost | Covered by your Claude plan (it uses some of your usage allowance) | Billed per item, by the model you choose (Sonnet 5.5 by default) |
 | In Telegram | A thumbs-up reaction on your message | The same |
 | Until it's filed | The item already has its title, preview image, map pin and page text, with Status “To file” | — |
 
@@ -65,6 +65,7 @@ Everything you send.
 | Filed as | What filing chose: category, area and collection. Change any of them by hand and the next filing learns from it (see below). |
 | Filed because | One line on what decided where it went, such as “Comment says it's for Sophie” |
 | Resurfaced | When it was last brought back up in the weekly message |
+| Price checked, Stock | Wish list items: when the product page was last read, and whether it was in stock |
 
 Inside each item:
 - the photo or file you shared
@@ -175,7 +176,7 @@ A link from a Maps app's share button often has the coordinates in it.
    | `NOTION_PAGE_ID` | The page link from step 2 (the whole link is fine) |
    | `TELEGRAM_BOT_TOKEN` | The token from step 3 |
    | `CAPTURE_SECRET` | A long random string. Run `openssl rand -hex 32` to make one. |
-   | `CAPTURE_MODEL` | Optional, instant filing only. Defaults to `claude-opus-5-5`. `claude-haiku-5-5` costs about 40× less per item. |
+   | `CAPTURE_MODEL` | Optional, instant filing only. Defaults to `claude-sonnet-5-5`. `claude-haiku-5-5` is cheaper still; `claude-opus-5-5` costs more. |
    | `CAPTURE_TIMEZONE` | Optional. Defaults to `Europe/London`. Used for Sent times, session labels and words like “Friday”. |
 
 5. **Deploy.** Then open `https://<your site>/tools/capture/setup?key=<CAPTURE_SECRET>`. It checks each setting, creates both databases and their views, and connects the bot. You can run it again at any time; it won't duplicate anything.
@@ -193,7 +194,8 @@ A link from a Maps app's share button often has the coordinates in it.
 - **Close lots of tabs at once.** In Safari's tab overview, long-press a tab group and choose **Copy Links**, then paste the list into the bot. Each link becomes its own item, all in one session.
 - **Nothing to read.** A saved message gets a thumbs-up reaction and nothing else. The bot only writes when something goes wrong, or when something needs your attention (below).
 - **Nudges.** At 8am UK time (9am in summer), a short message if something is newly on offer, or an offer, event or task is due within three days. Each item is mentioned once, and again only when its date comes close. No message when there's nothing to say.
-- **Find something.** Start a message with a question mark: `?font`, `?lamp sophie`, `?recipes miso`. `/find` works too. The answer lists the best matches, with links to Notion and to the original. It searches names, summaries, tags, your comments and reasons, and the site; a word like “recipes” or “podcast” narrows it to that kind.
+- **Find something.** Start a message with a question mark: `?font`, `?lamp sophie`, `?recipes miso`. `/find` works too. The answer lists the best matches, with links to Notion and to the original. It searches names, summaries, tags, your comments and reasons, and the site; a word like “recipes” or “podcast” narrows it to that kind. Say when to narrow it by date: `?recipes last month`, `?lamp in November`, `?fonts since October`, `?on Friday`, `?last 10 days`, `?receipts 2025`.
+- **Wish list prices.** Every product on your wish list is checked about once a day. If its price drops (by at least 3% and at least £1) or it comes back in stock, that becomes its Offer, and the next morning's nudge mentions it once. The first check only notes the price, and a page that can't be read, or only an archived copy, is left alone.
 - **Weekly message.** On Sunday evenings: how much was saved, new collections, what's worth acting on (to-dos, offers and dates in the next fortnight), a couple of older things worth another look, and any suggestions with buttons. Older things come from what you've saved more than a month ago and not marked done, preferring ones related to what you're saving now, and none comes up twice within three months.
 - **Check the messages work.** Open the set-up page with `&try=weekly` or `&try=nudge` added to its address to send that message now. A test weekly message doesn't count as having mentioned anything.
 - **Add a note.** Reply to anything you sent to add a note to that item.
@@ -208,7 +210,8 @@ A link from a Maps app's share button often has the coordinates in it.
 | `netlify/functions/capture-setup.mjs` | The set-up page |
 | `tools/capture/src/notion.mjs` | Creates the databases, and reads and writes items, sessions and collections |
 | `tools/capture/src/profile.mjs` | The profile: lists the evidence for the batch, and writes its updates (`npm run profile:list`, `profile:apply`) |
-| `tools/capture/src/search.mjs` | Search from Telegram |
+| `tools/capture/src/search.mjs` | Search from Telegram, including dates such as “last month” |
+| `tools/capture/src/prices.mjs` | Watches wish list prices and stock (`netlify/functions/capture-prices.mjs`, every six hours) |
 | `tools/capture/src/suggest.mjs` | The Saturday review: summaries and suggestions (`npm run review:list`, `review:apply`), and making a suggestion once approved |
 | `tools/capture/src/digest.mjs` | The morning nudge and the weekly message (`netlify/functions/capture-nudge.mjs`, `capture-weekly.mjs`) |
 | `tools/capture/src/views.mjs` | Creates the galleries, board, map, calendar and overview |
@@ -229,8 +232,9 @@ Reliability:
 - **Telegram:** free.
 - **Netlify:** personal volumes should fit within the included allowance, but check your plan.
 - **Claude:**
-  - Batch mode is covered by your Claude plan and uses some of its usage allowance.
-  - Instant mode is billed per item. With Opus 5.5 at low effort, a typical link or screenshot should cost around 3 to 5p; with Haiku 5.5, a fraction of a penny. Long PDFs cost more.
+  - Batch mode is covered by your Claude plan and uses some of its usage allowance. The daily run uses Sonnet, and only Saturday's profile and review use Opus. Each item carries at most 4,000 characters of its page into the batch.
+  - Instant mode is billed per item. It uses Sonnet 5.5 by default; set `CAPTURE_MODEL` to change it. Long PDFs cost more.
+  - Reading pages, search, price checks, nudges and the weekly message use no model at all.
 
 ## Privacy
 

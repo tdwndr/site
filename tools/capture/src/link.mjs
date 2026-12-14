@@ -82,6 +82,21 @@ function previewImage(meta, imageSrc, jsonLd, pageUrl) {
   return null;
 }
 
+// A product's price, currency and stock from its structured data: the first offer's.
+const STOCK = { instock: "in stock", instoreonly: "in stock", onlineonly: "in stock", limitedavailability: "in stock", preorder: "pre-order", presale: "pre-order", backorder: "back order", outofstock: "out of stock", soldout: "out of stock", discontinued: "out of stock" };
+export function availabilityFrom(s) {
+  const key = String(s ?? "").toLowerCase().replace(/^.*[/#]/, "").replace(/[^a-z]/g, "");
+  return STOCK[key] ?? null;
+}
+export function offerFrom(jsonLd = "") {
+  const i = jsonLd.search(/"offers"\s*:/);
+  const part = i >= 0 ? jsonLd.slice(i, i + 3000) : jsonLd;
+  const price = part.match(/"(?:price|lowPrice)"\s*:\s*"?(\d[\d,]*(?:\.\d+)?)"?/)?.[1]?.replace(/,/g, "") ?? null;
+  const currency = part.match(/"priceCurrency"\s*:\s*"([A-Za-z]{3})"/)?.[1]?.toUpperCase() ?? null;
+  const availability = availabilityFrom(part.match(/"availability"\s*:\s*"([^"]+)"/)?.[1]);
+  return { price, currency, availability };
+}
+
 export function parseHtml(html, url) {
   const meta = {};
   for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
@@ -94,8 +109,10 @@ export function parseHtml(html, url) {
   const rel = (name) => links.find((a) => (a.rel || "").toLowerCase().split(/\s+/).includes(name))?.href;
   const canonical = rel("canonical");
 
-  const jsonLd = [...html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)]
-    .map((m) => m[1].trim()).join("\n").slice(0, 4000);
+  const fullJsonLd = [...html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)]
+    .map((m) => m[1].trim()).join("\n");
+  const jsonLd = fullJsonLd.slice(0, 4000);
+  const offer = offerFrom(fullJsonLd);
 
   let body = html
     .replace(/<(script|style|noscript|svg|template|iframe)[\s\S]*?<\/\1>/gi, " ")
@@ -116,8 +133,9 @@ export function parseHtml(html, url) {
     type: meta["og:type"] || null,
     image: previewImage(meta, rel("image_src"), jsonLd, url),
     published: meta["article:published_time"] || null,
-    price: meta["product:price:amount"] || meta["og:price:amount"] || null,
-    priceCurrency: meta["product:price:currency"] || meta["og:price:currency"] || null,
+    price: meta["product:price:amount"] || meta["og:price:amount"] || offer.price || null,
+    priceCurrency: meta["product:price:currency"] || meta["og:price:currency"] || offer.currency || null,
+    availability: availabilityFrom(meta["product:availability"] || meta["og:availability"]) ?? offer.availability ?? null,
     jsonLd: jsonLd || null,
     text: text || null,
   };

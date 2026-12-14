@@ -65,6 +65,12 @@ export const ITEM_PROPERTIES = {
   "Filed because": { rich_text: {} },
   // When it was last brought back up in the weekly message.
   Resurfaced: { date: {} },
+  // Wish list prices: when the page was last read, and whether it was in stock.
+  "Price checked": { date: {} },
+  Stock: { select: { options: [
+    { name: "in stock", color: "green" }, { name: "pre-order", color: "blue" },
+    { name: "back order", color: "yellow" }, { name: "out of stock", color: "red" },
+  ] } },
 };
 
 // The profile: inferences about the person, each with its evidence.
@@ -827,7 +833,7 @@ export const markResurfaced = (pageId, isoDate) => notion().pages.update({ page_
 
 // Items whose name, summary, comment, reasons, message or source contain any of the
 // words, or that carry one of them as a tag. Ranking is left to the caller.
-export async function findItems(words, { category = null, limit = 100 } = {}) {
+export async function findItems(words, { category = null, range = null, limit = 100 } = {}) {
   const { items } = await ensureDatabases();
   const p = items.properties;
   const textProps = ["Summary", "Comment", "Why", "Why (guess)", "Message", "Source", "Filed because"].filter((x) => p[x]);
@@ -842,6 +848,11 @@ export async function findItems(words, { category = null, limit = 100 } = {}) {
   const parts = [{ property: "Status", select: { does_not_equal: STATUS.filing } }];
   if (any.length) parts.push({ or: any.slice(0, 100) });
   if (category) parts.push({ property: "Category", select: { equals: category } });
+  // Sent carries a time, so the last day runs up to the start of the next.
+  if (range) {
+    const next = new Date(Date.parse(`${range.to}T12:00:00Z`) + 864e5).toISOString().slice(0, 10);
+    parts.push({ property: "Sent", date: { on_or_after: range.from } }, { property: "Sent", date: { before: next } });
+  }
   const res = await notion().dataSources.query({
     data_source_id: items.ds,
     filter: { and: parts },

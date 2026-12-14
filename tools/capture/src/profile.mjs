@@ -1,7 +1,7 @@
 // The profile: a living set of inferences about the person, built from what they save
 // and when. Run by the batch task after filing (see BATCH.md):
 //
-//   npm run profile:list    writes .batch/profile.json: the current inferences, the
+//   npm run profile:list    (Saturdays, or with --now) writes .batch/profile.json: the current inferences, the
 //                           person's corrections, recent items and simple counts
 //   npm run profile:apply   reads .batch/profile-updates.json (written by Claude) and
 //                           updates the Profile database in Notion
@@ -11,7 +11,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { config, localDate, sessionLabel } from "./config.mjs";
+import { config, localDate, sessionLabel, weeklyDue } from "./config.mjs";
 import { CONFIDENCE, corrections, ensureDatabases, INFERENCE, listCollections, logRun, notion, plain, PROFILE_KINDS, STATUS, text } from "./notion.mjs";
 
 const DAY = 864e5;
@@ -251,7 +251,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   process.on("uncaughtException", (e) => { console.error(`Profile update stopped: ${e.cause?.message ?? e.message}`); process.exit(1); });
   const [command] = process.argv.slice(2);
   const dir = path.resolve(process.env.CAPTURE_BATCH_DIR ?? ".batch");
-  if (command === "list") {
+  if (command === "list" && !weeklyDue()) {
+    console.log("The profile is updated on Saturdays. Nothing to do today.");
+  } else if (command === "list") {
     const data = await listProfile(dir);
     console.log(`${data.inferences.length} inference(s), ${data.items.length} recent item(s). Read ${path.join(dir, "profile.json")}, then write ${path.join(dir, "profile-updates.json")}.`);
   } else if (command === "apply") {

@@ -18,7 +18,9 @@ export const KIND_LABELS = {
 };
 
 export const config = {
-  get model() { return env("CAPTURE_MODEL", "claude-opus-5-5"); },
+  // Instant filing. Sonnet is plenty for sorting one item; Opus is kept for the weekly
+  // profile and review, which the scheduled task runs (see BATCH.md).
+  get model() { return env("CAPTURE_MODEL", "claude-sonnet-5-5"); },
   get effort() { return env("CAPTURE_EFFORT", "low"); },
   get timezone() { return env("CAPTURE_TIMEZONE", "Europe/London"); },
   get telegramToken() { return env("TELEGRAM_BOT_TOKEN"); },
@@ -83,3 +85,7 @@ export function sessionLabel(date = new Date(), tz = config.timezone) {
 }
 
 export const AREAS = { personal: "Personal", work: "Work" };
+
+// The profile and the review run once a week, on Saturdays, so the more expensive
+// model they use runs once a week too. "--now" runs them on any day.
+export const weeklyDue = (argv = process.argv, date = new Date()) => argv.includes("--now") || localDate(date).weekday === "Saturday";

@@ -12,7 +12,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { AREAS, localDate, sessionLabel } from "./config.mjs";
+import { AREAS, localDate, sessionLabel, weeklyDue } from "./config.mjs";
 import {
   addComment, COLLECTION_STATUS, createCollection, ensureDatabases, logRun, notion, plain, readEntry, setCollection,
   STATUS, SUGGESTION_STATUS, text, trash, updateCollection,
@@ -297,11 +297,10 @@ export const markAsked = (id, isoDate) => notion().pages.update({ page_id: id, p
 // Command line.
 if (import.meta.url === `file://${process.argv[1]}`) {
   process.on("uncaughtException", (e) => { console.error(`Review stopped: ${e.cause?.message ?? e.message}`); process.exit(1); });
-  const [command, flag] = process.argv.slice(2);
+  const [command] = process.argv.slice(2);
   const dir = path.resolve(process.env.CAPTURE_BATCH_DIR ?? ".batch");
   if (command === "list") {
-    const { weekday } = localDate();
-    if (weekday !== "Saturday" && flag !== "--now") {
+    if (!weeklyDue()) {
       console.log("The review runs on Saturdays. Nothing to do today.");
     } else {
       const data = await listReview(dir);
