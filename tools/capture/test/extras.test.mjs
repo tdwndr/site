@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fakeServices, fakeFiling, fakeLink } from "./helpers.mjs";
 import { webhookSecret } from "../src/config.mjs";
-import { createCollection, createEntry, corrections, ensureDatabases, fileEntry, ITEMS, COLLECTIONS, SUGGESTIONS, setCollection, STATUS, SUGGESTION_STATUS, recordFiledAs } from "../src/notion.mjs";
+import { itemsFromMessages, createCollection, createEntry, corrections, ensureDatabases, fileEntry, ITEMS, COLLECTIONS, SUGGESTIONS, setCollection, STATUS, SUGGESTION_STATUS, recordFiledAs } from "../src/notion.mjs";
 import { quickKind, setFilingDepsForTests } from "../src/filing.mjs";
 import { parseQuery, search, searchQuery, searchReply } from "../src/search.mjs";
 import { checkPrices, compare, setPriceFetchForTests } from "../src/prices.mjs";
@@ -120,7 +120,11 @@ test("a link sent again is noted on the item that has it, not saved twice", asyn
   assert.equal(inDs(ITEMS).length, count);
   const boots = inDs(ITEMS).find((p) => prop(p, "Link") === "https://shop.example/boots");
   assert.match(fakes.notion.blocks.get(boots.id).at(-1).paragraph.rich_text[0].text.content, /^Sent again /);
-  assert.match(prop(boots, "Telegram message"), new RegExp(`^${again.message.message_id}@`), "a reply to the new message finds it");
+  const refs = boots.properties["Telegram message"].rich_text[0].text.content;
+  assert.match(refs, new RegExp(` ${again.message.message_id}@\\d+$`), "a reply to the new message finds it");
+  assert.doesNotMatch(refs, new RegExp(`^${again.message.message_id}@`), "and the original record is unchanged");
+  const found = await itemsFromMessages([again.message.message_id]);
+  assert.deepEqual(found.map((x) => [x.id, x.messageId]), [[boots.id, again.message.message_id]]);
   assert.equal(fakes.telegram.filter((c) => c.method === "setMessageReaction").length, 2);
 });
 
@@ -164,7 +168,7 @@ test("the review suggests changes, never twice, and only with real ids", async (
   await setCollection(b.id, typo.id);
   const data = await listReview(dir);
   assert.ok(data.collections.some((c) => c.name === "Type design" && c.items[0].title === "Grotesk specimen"));
-  assert.match(data.rules, /At most five suggestions/);
+  assert.match(data.rules, /At most five changes/);
 
   const merge = { type: "merge", from: [type.id], into: typo.id, name: null };
   await writeFile(path.join(dir, "review-updates.json"), JSON.stringify({
@@ -222,6 +226,28 @@ test("a suggestion approved in Notion is made by the sweep; duplicates keep ever
   assert.equal(prop(fakes.notion.pages.get(keep.id), "Comment"), "in blue");
   assert.equal(await applyApproved(), 0, "done once");
   assert.deepEqual(likelyDuplicates([{ id: "1", title: "Same title here", link: "https://a.example/x" }, { id: "2", title: "Other", link: "https://www.a.example/x/" }, { id: "3", title: "Third" }]), [["1", "2"]]);
+});
+
+test("small changes from the review are made straight away; splitting waits", async () => {
+  const runs = await createCollection({ name: "Running", area: "personal", summary: "" });
+  const old = new Date(Date.now() - 20 * 864e5);
+  const shoe = await item("Trail shoe review", {}, { sentAt: old });
+  const a = await item("Marathon plan", {}, { sentAt: old });
+  const b = await item("Track spikes", {}, { sentAt: old });
+  await setCollection(a.id, runs.id);
+  await setCollection(b.id, runs.id);
+  await listReview(dir);
+  await writeFile(path.join(dir, "review-updates.json"), JSON.stringify({ summaries: [], suggestions: [
+    { title: "Move “Trail shoe review” into “Running”", reason: "About running shoes", action: { type: "move", items: [shoe.id], into: runs.id } },
+    { title: "Split kit out of “Running”", reason: "Two themes", action: { type: "split", from: runs.id, name: "Running kit", area: "personal", summary: "Kit.", items: [a.id, b.id] } },
+  ] }));
+  const report = await applyReview(dir);
+  assert.deepEqual(report.map((r) => r.what), ["Done: Move “Trail shoe review” into “Running”", "Suggested: Split kit out of “Running”"]);
+  assert.deepEqual(prop(fakes.notion.pages.get(shoe.id), "Collection"), [runs.id], "moved without asking");
+  assert.deepEqual(prop(fakes.notion.pages.get(a.id), "Collection"), [runs.id], "the split waits for approval");
+  // The move isn't suggested again.
+  const again = await applyReview(dir);
+  assert.match(again[0].reason, /already suggested/);
 });
 
 // ---------- resurfacing ----------
@@ -287,26 +313,26 @@ test("a site that refuses the bot is read as a link preview, then from the archi
 
 test("prices and stock are read from a product page's structured data", () => {
   const ld = '{"@type":"Product","name":"Lamp","offers":{"@type":"Offer","price":"36.99","priceCurrency":"GBP","availability":"https://schema.org/InStock"}}';
-  assert.deepEqual(offerFrom(ld), { price: "36.99", currency: "GBP", availability: "in stock" });
+  assert.deepEqual(offerFrom(ld), { price: "36.99", currency: "GBP", availability: "In stock" });
   const page = parseHtml(`<html><head><title>Lamp</title><script type="application/ld+json">${ld}</script></head></html>`, "https://shop.example/lamp");
   assert.equal(page.price, "36.99");
-  assert.equal(page.availability, "in stock");
+  assert.equal(page.availability, "In stock");
 });
 
 test("a real price drop or a restock becomes an offer; noise and first looks don't", () => {
-  const seen = { amount: 40.99, currency: "GBP", checked: "2026-12-13", stock: "in stock", offer: null };
+  const seen = { amount: 40.99, currency: "GBP", checked: "2026-12-13", stock: "In stock", offer: null };
   assert.equal(compare(seen, { price: "36.99", priceCurrency: "GBP" }).offer, "Price down to £36.99 from £40.99");
   assert.equal(compare(seen, { price: "40.49", priceCurrency: "GBP" }).offer, undefined, "small moves are noise");
   assert.equal(compare({ ...seen, checked: null }, { price: "30", priceCurrency: "GBP" }).offer, undefined, "the first check only sets the starting price");
   assert.equal(compare({ ...seen, currency: "EUR" }, { price: "30", priceCurrency: "GBP" }).price, null, "another currency isn't compared");
-  assert.equal(compare({ ...seen, stock: "out of stock" }, { price: "40.99", priceCurrency: "GBP", availability: "in stock" }).offer, "Back in stock at £40.99");
+  assert.equal(compare({ ...seen, stock: "Out of stock" }, { price: "40.99", priceCurrency: "GBP", availability: "In stock" }).offer, "Back in stock at £40.99");
   assert.equal(compare({ ...seen, amount: 36.99, offer: "Price down to £36.99 from £40.99" }, { price: "40.99", priceCurrency: "GBP" }).offer, null, "a drop that's over is cleared");
 });
 
 test("wish list pages are checked once a day, and a drop is left for the morning nudge", async () => {
   const lamp = await item("Price lamp", { kind: "wishlist", product: { name: "Lamp", price: 40, currency: "GBP", store: "Shop" } }, { url: "https://shop.example/price-lamp" });
   let price = "40.00";
-  setPriceFetchForTests(async (url) => ({ url, title: "Lamp", price, priceCurrency: "GBP", availability: "in stock" }));
+  setPriceFetchForTests(async (url) => ({ url, title: "Lamp", price, priceCurrency: "GBP", availability: "In stock" }));
   const day1 = await checkPrices({ now: new Date("2026-12-14T09:00:00Z") });
   assert.ok(day1.checked >= 1);
   assert.equal(fakes.notion.pages.get(lamp.id).properties["Price checked"].date.start, "2026-12-14");

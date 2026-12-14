@@ -12,7 +12,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { config, localDate, sessionLabel, weeklyDue } from "./config.mjs";
-import { CONFIDENCE, corrections, ensureDatabases, INFERENCE, listCollections, logRun, notion, plain, PROFILE_KINDS, STATUS, text } from "./notion.mjs";
+import { CONFIDENCE, corrections, ensureDatabases, queryAll, INFERENCE, listCollections, logRun, notion, plain, PROFILE_KINDS, STATUS, text } from "./notion.mjs";
 
 const DAY = 864e5;
 const FADE_AFTER_DAYS = 45;
@@ -61,22 +61,11 @@ export const ProfileUpdates = z.object({
   })),
 });
 
-async function queryAll(params, limit = 500) {
-  const out = [];
-  let cursor;
-  do {
-    const res = await notion().dataSources.query({ ...params, start_cursor: cursor, page_size: 100 });
-    out.push(...res.results.filter((p) => !p.in_trash));
-    cursor = res.has_more ? res.next_cursor : undefined;
-  } while (cursor && out.length < limit);
-  return out;
-}
-
 const dateOnly = (d) => d?.date?.start?.slice(0, 10) ?? null;
 
 export async function readInferences() {
   const { profile } = await ensureDatabases();
-  const pages = await queryAll({ data_source_id: profile.ds });
+  const pages = await queryAll(profile.ds);
   return pages.map((p) => {
     const P = p.properties;
     return {
@@ -100,8 +89,7 @@ export async function readInferences() {
 export async function recentItems(now = new Date()) {
   const { items } = await ensureDatabases();
   const since = new Date(+now - LOOKBACK_DAYS * DAY).toISOString();
-  const pages = await queryAll({
-    data_source_id: items.ds,
+  const pages = await queryAll(items.ds, {
     filter: { timestamp: "created_time", created_time: { on_or_after: since } },
     sorts: [{ timestamp: "created_time", direction: "ascending" }],
   });

@@ -68,8 +68,8 @@ export const ITEM_PROPERTIES = {
   // Wish list prices: when the page was last read, and whether it was in stock.
   "Price checked": { date: {} },
   Stock: { select: { options: [
-    { name: "in stock", color: "green" }, { name: "pre-order", color: "blue" },
-    { name: "back order", color: "yellow" }, { name: "out of stock", color: "red" },
+    { name: "In stock", color: "green" }, { name: "Pre-order", color: "blue" },
+    { name: "Back order", color: "yellow" }, { name: "Out of stock", color: "red" },
   ] } },
 };
 
@@ -122,6 +122,18 @@ export function notion() {
   return client;
 }
 export function resetNotionForTests() { client = null; dbs = null; lastSession = null; }
+
+// Every page of a query, up to `limit`, leaving out anything in the trash.
+export async function queryAll(ds, { filter, sorts, limit = 500 } = {}) {
+  const out = [];
+  let cursor;
+  do {
+    const res = await notion().dataSources.query({ data_source_id: ds, filter, sorts, start_cursor: cursor, page_size: 100 });
+    out.push(...res.results.filter((p) => !p.in_trash));
+    cursor = res.has_more ? res.next_cursor : undefined;
+  } while (cursor && out.length < limit);
+  return out.slice(0, limit);
+}
 
 export const text = (s, max = 2000) => [{ type: "text", text: { content: String(s ?? "").slice(0, max) } }];
 const para = (s) => ({ type: "paragraph", paragraph: { rich_text: text(s) } });
@@ -275,10 +287,10 @@ export async function linkSiblings(ids) {
 // ---------- Telegram messages ----------
 
 export const telegramRef = (messageId, sentAt) => `${messageId}@${Math.floor(+sentAt / 1000)}`;
-const parseRef = (s) => {
-  const m = /^(\d+)@(\d+)$/.exec(s ?? "");
-  return m ? { messageId: Number(m[1]), sentAt: new Date(Number(m[2]) * 1000) } : null;
-};
+// The first reference is the message it came in. A link sent again adds the later
+// message after it, so a comment or reply to either finds the item.
+const parseRefs = (s) => [...(s ?? "").matchAll(/(\d+)@(\d+)/g)].map((m) => ({ messageId: Number(m[1]), sentAt: new Date(Number(m[2]) * 1000) }));
+const parseRef = (s) => parseRefs(s)[0] ?? null;
 
 // Items saved from the given Telegram messages.
 export async function itemsFromMessages(messageIds) {
@@ -287,12 +299,14 @@ export async function itemsFromMessages(messageIds) {
   if (!items.properties["Telegram message"]) return [];
   const res = await notion().dataSources.query({
     data_source_id: items.ds,
-    filter: { or: messageIds.map((id) => ({ property: "Telegram message", rich_text: { starts_with: `${id}@` } })) },
+    filter: { or: messageIds.map((id) => ({ property: "Telegram message", rich_text: { contains: `${id}@` } })) },
     page_size: 50,
   });
-  return res.results.filter((p) => !p.in_trash).map((p) => ({
+  const wanted = new Set(messageIds.map(Number));
+  return res.results.filter((p) => !p.in_trash).flatMap((p) => parseRefs(plain(p.properties["Telegram message"]))
+    .filter((r) => wanted.has(r.messageId)).slice(0, 1).map((r) => ({ p, r }))).map(({ p, r }) => ({
     id: p.id.replace(/-/g, ""),
-    ...parseRef(plain(p.properties["Telegram message"])),
+    ...r,
     link: p.properties.Link?.url ?? null,
     from: plain(p.properties.From) || null,
     message: plain(p.properties.Message) || null,
@@ -731,16 +745,21 @@ export async function findByLink(url) {
   return p ? { id: p.id.replace(/-/g, ""), url: p.url, status: p.properties.Status?.select?.name ?? null } : null;
 }
 
-// The same link sent again: noted on the item that has it, which becomes the one a
-// comment or reply to the new message finds. Something marked done comes back.
+// The same link sent again: noted on the item that has it, and the new message added
+// to its references, so a comment or reply to it finds the item. The original record
+// stays as it was. Something marked done comes back.
 export async function noteResent(pageId, { sentAt, text: words = null, telegram = null, reopen = false }) {
   const n = notion();
   const { items } = await ensureDatabases();
   await n.blocks.children.append({ block_id: pageId, children: [para(`Sent again ${sessionLabel(sentAt)}${words ? `: ${words}` : ""}`)] });
   const properties = {
-    ...(telegram && items.properties["Telegram message"] ? { "Telegram message": { rich_text: text(telegram) } } : {}),
     ...(reopen ? { Status: { select: { name: STATUS.inbox } } } : {}),
   };
+  if (telegram && items.properties["Telegram message"]) {
+    const page = await n.pages.retrieve({ page_id: pageId });
+    const refs = plain(page.properties["Telegram message"]);
+    properties["Telegram message"] = { rich_text: text(refs ? `${refs} ${telegram}` : telegram) };
+  }
   if (Object.keys(properties).length) await n.pages.update({ page_id: pageId, properties });
 }
 
@@ -761,14 +780,7 @@ export async function recordFiledAs(pageId, what) {
 
 async function queryAllItems(filter, limit = 300) {
   const { items } = await ensureDatabases();
-  const out = [];
-  let cursor;
-  do {
-    const res = await notion().dataSources.query({ data_source_id: items.ds, filter, sorts: [{ timestamp: "created_time", direction: "descending" }], start_cursor: cursor, page_size: 100 });
-    out.push(...res.results.filter((p) => !p.in_trash));
-    cursor = res.has_more ? res.next_cursor : undefined;
-  } while (cursor && out.length < limit);
-  return out;
+  return queryAll(items.ds, { filter, sorts: [{ timestamp: "created_time", direction: "descending" }], limit });
 }
 
 const collectionNames = async () => new Map((await listCollectionsAll()).map((c) => [c.id, c.name]));

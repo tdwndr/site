@@ -83,7 +83,7 @@ function previewImage(meta, imageSrc, jsonLd, pageUrl) {
 }
 
 // A product's price, currency and stock from its structured data: the first offer's.
-const STOCK = { instock: "in stock", instoreonly: "in stock", onlineonly: "in stock", limitedavailability: "in stock", preorder: "pre-order", presale: "pre-order", backorder: "back order", outofstock: "out of stock", soldout: "out of stock", discontinued: "out of stock" };
+const STOCK = { instock: "In stock", instoreonly: "In stock", onlineonly: "In stock", limitedavailability: "In stock", preorder: "Pre-order", presale: "Pre-order", backorder: "Back order", outofstock: "Out of stock", soldout: "Out of stock", discontinued: "Out of stock" };
 export function availabilityFrom(s) {
   const key = String(s ?? "").toLowerCase().replace(/^.*[/#]/, "").replace(/[^a-z]/g, "");
   return STOCK[key] ?? null;
@@ -234,7 +234,8 @@ const archiveAllowed = () => (globalThis.Netlify?.env?.get?.("CAPTURE_ARCHIVE_FA
 // Reads a link. Sites that turn away ordinary requests are tried as a link-preview
 // crawler, then from the Internet Archive; failing all of that, the address itself
 // gives a title, marked as such.
-export async function fetchLink(url, { fetchImpl = fetch, timeoutMs = 8000, fallbackMs = 5000 } = {}) {
+// `archive: false` skips the Internet Archive, for checks where an old copy is no use.
+export async function fetchLink(url, { fetchImpl = fetch, timeoutMs = 8000, fallbackMs = 5000, archive = true } = {}) {
   if (!isFetchable(url)) return { url, error: "Not a public web address" };
   try {
     const host = new URL(url).hostname.replace(/^www\.|^m\./, "");
@@ -249,7 +250,7 @@ export async function fetchLink(url, { fetchImpl = fetch, timeoutMs = 8000, fall
     const page = await attempt(url, { fetchImpl, timeoutMs: fallbackMs, ua });
     if (!looksBlocked(page) && (page.title || page.binary)) return { ...page, via: "preview" };
   }
-  if (archiveAllowed()) {
+  if (archive && archiveAllowed()) {
     const archived = await fromArchive(url, { fetchImpl, timeoutMs: fallbackMs }).catch(() => null);
     if (archived) return archived;
   }
