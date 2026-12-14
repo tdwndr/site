@@ -102,6 +102,8 @@ Single passing items stay out of collections. Most things won't be in one, and t
 
 If filing gets something wrong, fix it in Notion: change the Category or Area, or move it to another collection. Nothing else is needed. Each item remembers what filing chose (Filed as), so the next batch sees every item you changed, from what to what, and files similar things your way. The profile learns from them too.
 
+In the first Sunday message of each month, a line says how much of last month's filing you changed by hand, against the month before, so you can see whether it's learning. It's left out when fewer than five things were filed.
+
 ### Suggestions
 
 On Saturdays the batch looks over everything and keeps each collection's summary current.
@@ -109,6 +111,8 @@ On Saturdays the batch looks over everything and keeps each collection's summary
 - **Big changes are suggested**, at most five at a time: merging, splitting, renaming or retiring a collection, or removing a duplicate. Nothing changes until you say so:
   - Sunday's message lists them with **Do it** and **No thanks** buttons, or
   - in the **Suggestions** database on your page, set Status to **Approved** (made within five minutes) or **Declined**.
+
+It also notices patterns in what you've saved lately: "Three desk lamps saved in two weeks. The Anglepoise is the cheapest at £95; the other two are brass." At most two a week, only for three or more similar things, and only from what the items say. Sunday's message tells you once, with links to them.
 
 A declined suggestion isn't made again. Merging moves the items and retires the old collection; retiring hides a collection without deleting anything; removing a duplicate moves its comments and notes to the one kept.
 
@@ -197,8 +201,8 @@ A link from a Maps app's share button often has the coordinates in it.
 - **Nothing to read.** A saved message gets a thumbs-up reaction and nothing else. The bot only writes when something goes wrong, or when something needs your attention (below).
 - **Nudges.** At 8am UK time (9am in summer), a short message if something is newly on offer, or an offer, event or task is due within three days. Each item is mentioned once, and again only when its date comes close. No message when there's nothing to say.
 - **Find something.** Start a message with a question mark: `?font`, `?lamp sophie`, `?recipes miso`. `/find` works too. The answer lists the best matches, with links to Notion and to the original. It searches names, summaries, tags, your comments and reasons, and the site; a word like “recipes” or “podcast” narrows it to that kind. Say when to narrow it by date: `?recipes last month`, `?lamp in November`, `?fonts since October`, `?on Friday`, `?last 10 days`, `?receipts 2025`.
-- **Wish list prices.** Every product on your wish list is checked about once a day. If its price drops (by at least 3% and at least £1) or it comes back in stock, that becomes its Offer, and the next morning's nudge mentions it once. The first check only notes the price, and a page that can't be read, or only an archived copy, is left alone.
-- **Weekly message.** On Sunday evenings: how much was saved, new collections, what's worth acting on (to-dos, offers and dates in the next fortnight), a couple of older things worth another look, and any suggestions with buttons. Older things come from what you've saved more than a month ago and not marked done, preferring ones related to what you're saving now, and none comes up twice within three months.
+- **Wish list prices.** Every product on your wish list is checked about once a day. If its price drops (by at least 3% and at least £1) or it comes back in stock, that goes at the start of its Offer, ahead of any offer filed with it (which is kept), and the next morning's nudge mentions it once. The first check only notes the price, and a page that can't be read, or only an archived copy, is left alone.
+- **Weekly message.** On Sunday evenings: how much was saved, new collections, what's worth acting on (to-dos, offers and dates in the next fortnight), a couple of older things worth another look, anything noticed, how much filing you corrected last month (first week of the month only), and any suggestions with buttons. Older things come from what you've saved more than a month ago and not marked done, preferring ones related to what you're saving now, and none comes up twice within three months.
 - **Check the messages work.** Open the set-up page with `&try=weekly` or `&try=nudge` added to its address to send that message now. A test weekly message doesn't count as having mentioned anything.
 - **Add a note.** Reply to anything you sent to add a note to that item.
 - **Browse** in Notion. Start from the Overview, or open a collection.

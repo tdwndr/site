@@ -1,5 +1,6 @@
 // Watching wish list prices: each product page is read again about once a day, and a
-// price drop or a return to stock becomes an offer on the item. The morning nudge then
+// price drop or a return to stock becomes an offer on the item, ahead of any offer
+// filed with it, which is kept. The morning nudge then
 // mentions it, once, like any other offer. Plain code: no model is involved.
 import { KIND_LABELS, localDate, sessionLabel } from "./config.mjs";
 import { ensureDatabases, logRun, notion, plain, queryAll, STATUS, text } from "./notion.mjs";
@@ -10,13 +11,25 @@ export function setPriceFetchForTests(fn) { fetchLink = fn; }
 
 export const DROP = "Price down to ";
 export const RESTOCK = "Back in stock";
+const SEP = " · ";
+
+// An item's Offer holds what the price check saw, if anything, then what was filed.
+export function splitOffer(offer) {
+  if (!offer) return { watch: null, filed: null };
+  if (!offer.startsWith(DROP) && !offer.startsWith(RESTOCK)) return { watch: null, filed: offer };
+  const i = offer.indexOf(SEP);
+  return i < 0 ? { watch: offer, filed: null } : { watch: offer.slice(0, i), filed: offer.slice(i + SEP.length) || null };
+}
+export const joinOffer = (watch, filed) => [watch, filed].filter(Boolean).join(SEP) || null;
+
 const SYMBOL = { GBP: "£", EUR: "€", USD: "$" };
 const money = (n, cur) => {
   const v = Number.isInteger(n) ? String(n) : n.toFixed(2);
   return SYMBOL[cur] ? `${SYMBOL[cur]}${v}` : `${v}${cur ? ` ${cur}` : ""}`;
 };
 
-// What a fresh look at the page means for the item. Small moves (under 3%, or under
+// What a fresh look at the page means for the item. `offer` is the price check's own
+// part of the Offer: a new one, null to clear it, or undefined for no change. Small moves (under 3%, or under
 // one unit of currency) are noise: shops round, add tax, change shipping.
 export function compare(item, page) {
   const price = page.price != null ? Number(String(page.price).replace(/,/g, "")) : null;
@@ -27,15 +40,16 @@ export function compare(item, page) {
   // The first check only sets the starting point: the price filed may be another
   // size or colour than the one the page lists first.
   const was = item.checked ? item.amount : null;
+  const watch = splitOffer(item.offer).watch;
   if (out.price != null && was != null) {
     if (was - out.price >= 1 && out.price <= was * 0.97) out.offer = `${DROP}${money(out.price, cur)} from ${money(was, cur)}`;
     // Back up again: an earlier drop is over.
-    else if (out.price > was && item.offer?.startsWith(DROP)) out.offer = null;
+    else if (out.price > was && watch?.startsWith(DROP)) out.offer = null;
   }
   if (out.offer === undefined && item.checked && stock === "In stock" && item.stock === "Out of stock") {
     out.offer = out.price != null ? `${RESTOCK} at ${money(out.price, cur)}` : RESTOCK;
   }
-  if (stock === "Out of stock" && item.offer?.startsWith(RESTOCK)) out.offer = null;
+  if (stock === "Out of stock" && watch?.startsWith(RESTOCK)) out.offer = null;
   return out;
 }
 
@@ -83,7 +97,8 @@ export async function checkPrices({ now = new Date(), budgetMs = 15_000 } = {}) 
       if (r.price != null && !item.currency && r.currency) properties.Currency = { select: { name: r.currency } };
       if (r.stock && has("Stock")) properties.Stock = { select: { name: r.stock } };
       if (r.offer !== undefined && has("Offer")) {
-        properties.Offer = { rich_text: r.offer ? text(r.offer) : [] };
+        const whole = joinOffer(r.offer, splitOffer(item.offer).filed);
+        properties.Offer = { rich_text: whole ? text(whole) : [] };
         // Cleared, so the next morning nudge mentions it once.
         if (r.offer) properties.Reminded = { date: null };
         changes.push({ id: item.id, title: item.title, offer: r.offer });

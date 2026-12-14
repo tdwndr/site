@@ -2,7 +2,7 @@
 // the integration. They're created on first use, and any property that goes missing is
 // put back.
 import { Client } from "@notionhq/client";
-import { AREAS, config, KIND_LABELS, localIso, sessionLabel } from "./config.mjs";
+import { AREAS, config, KIND_LABELS, localDate, localIso, sessionLabel } from "./config.mjs";
 
 export const ITEMS = "Items";
 export const COLLECTIONS = "Collections";
@@ -490,7 +490,6 @@ export async function markFailed(pageId, reason) {
   });
 }
 
-export const setStatus = (pageId, status) => notion().pages.update({ page_id: pageId, properties: { Status: { select: { name: status } } } });
 export const trash = (pageId) => notion().pages.update({ page_id: pageId, in_trash: true });
 export const setCollection = (pageId, collectionId) => notion().pages.update({ page_id: pageId, properties: { Collection: { relation: [{ id: collectionId }] } } });
 
@@ -805,14 +804,40 @@ export async function corrections(limit = 40) {
   const names = await collectionNames();
   const out = [];
   for (const p of pages) {
-    const was = parseFiledAs(plain(p.properties["Filed as"]));
-    const now = nowFiled(p, names);
-    const changed = ["category", "area", "collection"].filter((k) => (was[k] ?? null) !== (now[k] ?? null));
-    if (!changed.length) continue;
-    out.push({ id: p.id.replace(/-/g, ""), title: plain(p.properties.Name), source: plain(p.properties.Source) || null, link: p.properties.Link?.url ?? null, filedAs: was, changedTo: now, changed });
+    const c = changedBy(p, names);
+    if (!c.changed.length) continue;
+    out.push({ id: p.id.replace(/-/g, ""), title: plain(p.properties.Name), source: plain(p.properties.Source) || null, link: p.properties.Link?.url ?? null, ...c });
     if (out.length >= limit) break;
   }
   return out;
+}
+
+// What was changed by hand since filing: none of category, area or collection, or some.
+function changedBy(p, names) {
+  const filedAs = parseFiledAs(plain(p.properties["Filed as"]));
+  const changedTo = nowFiled(p, names);
+  return { filedAs, changedTo, changed: ["category", "area", "collection"].filter((k) => (filedAs[k] ?? null) !== (changedTo[k] ?? null)) };
+}
+
+// How much of each month's filing was changed by hand, by the month items were saved,
+// newest first. Fewer changes over time means filing is learning.
+export async function correctionRates(sinceIso) {
+  const { items } = await ensureDatabases();
+  if (!items.properties["Filed as"]) return [];
+  const pages = await queryAllItems({ and: [
+    { property: "Filed as", rich_text: { is_not_empty: true } },
+    { timestamp: "created_time", created_time: { on_or_after: sinceIso } },
+  ] }, 3000);
+  const names = await collectionNames();
+  const months = new Map();
+  for (const p of pages) {
+    const month = localDate(new Date(p.created_time)).iso.slice(0, 7);
+    const m = months.get(month) ?? { month, filed: 0, changed: 0 };
+    m.filed++;
+    if (changedBy(p, names).changed.length) m.changed++;
+    months.set(month, m);
+  }
+  return [...months.values()].sort((a, b) => b.month.localeCompare(a.month));
 }
 
 // Filed items saved before "Filed as" existed get it now, so later changes count.
