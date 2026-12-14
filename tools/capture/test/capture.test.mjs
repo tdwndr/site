@@ -6,7 +6,6 @@ import { resetNotionForTests, STATUS, ITEMS, COLLECTIONS } from "../src/notion.m
 import { setFilingDepsForTests, splitShare, fileLeftovers } from "../src/filing.mjs";
 import { parseHtml, extractUrls, decodeEntities, coordsFromUrl, cleanUrl } from "../src/link.mjs";
 import { buildContent } from "../src/ai.mjs";
-import { entryFromMessage } from "../src/format.mjs";
 import telegram from "../../../netlify/functions/capture-telegram.mjs";
 import setup from "../../../netlify/functions/capture-setup.mjs";
 
@@ -85,15 +84,6 @@ test("Claude is given the image, the owner's words and the page", () => {
   });
   assert.equal(content[0].type, "image");
   for (const s of ["Saturday 2026-12-12", "for Sam", "Jumper", "Lovely jumper"]) assert.ok(content.at(-1).text.includes(s), s);
-});
-
-// Replies from earlier versions carried buttons; they still lead back to the item.
-const oldButtons = (id, url = "https://www.notion.so/x") => ({ inline_keyboard: [[{ text: "Mark done", callback_data: `d:${id}` }, { text: "Delete", callback_data: `x:${id}` }], [{ text: "Open in Notion", url }]] });
-
-test("an earlier reply's buttons still say which item it was about", () => {
-  const back = entryFromMessage({ reply_markup: oldButtons("0123abcd0123abcd0123abcdef012345") });
-  assert.equal(back.id, "0123abcd0123abcd0123abcdef012345");
-  assert.equal(back.url, "https://www.notion.so/x");
 });
 
 test("preview images are made absolute and https, with fallbacks", () => {
@@ -271,9 +261,6 @@ test("replying to something you sent adds a note to it", async () => {
   assert.equal(fakes.notion.blocks.get(p.id).at(-1).paragraph.rich_text[0].text.content, "Note: size M");
   assert.equal(prop(p, "Why"), "size M");
   assert.equal(pages().length, before, "the reply isn't an item of its own");
-  // Replies to the bot's earlier messages, which had buttons, still work.
-  await hook(msg({ text: "the green one", reply_to_message: { message_id: 1, reply_markup: oldButtons(p.id, p.url) } }));
-  assert.equal(fakes.notion.blocks.get(p.id).at(-1).paragraph.rich_text[0].text.content, "Note: the green one");
 });
 
 test("a comment sent with a share joins it, whichever arrives first", async () => {
@@ -309,18 +296,6 @@ test("a comment sent with a share joins it, whichever arrives first", async () =
   await settle();
   assert.ok(pages().some((x) => prop(x, "Message") === "buy milk"));
   assert.equal(pages().find((x) => prop(x, "Link") === "https://later.example/").properties.Comment, undefined);
-});
-
-test("buttons on earlier replies still mark done, reopen and delete", async () => {
-  const p = pages().find((x) => prop(x, "Link") === "https://shop.example/lamp");
-  const markup = oldButtons(p.id, p.url);
-  const press = (data) => hook({ callback_query: { id: "q", from: { id: 42 }, data, message: { message_id: 5, chat: { id: 42 }, reply_markup: markup } } });
-  await press(`d:${p.id}`);
-  assert.equal(prop(p, "Status"), STATUS.done);
-  await press(`o:${p.id}`);
-  assert.equal(prop(p, "Status"), STATUS.inbox);
-  await press(`x:${p.id}`);
-  assert.ok(fakes.notion.pages.get(p.id).in_trash);
 });
 
 test("strangers are turned away and nothing is saved", async () => {

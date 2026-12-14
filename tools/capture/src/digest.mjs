@@ -1,8 +1,8 @@
 // Messages that help use what's been saved: a nudge when something is on offer or due
 // soon, and a short weekly round-up. Nothing is sent when there's nothing to say.
 import { config, KIND_LABELS, localDate, sessionLabel } from "./config.mjs";
-import { actionableItems, addedSince, databaseUrl, markReminded, markResurfaced, olderItems, STATUS, waitingItems, writeBriefing } from "./notion.mjs";
-import { markAsked, waitingSuggestions } from "./suggest.mjs";
+import { actionableItems, addedSince, correctionRates, databaseUrl, markReminded, markResurfaced, olderItems, STATUS, waitingItems, writeBriefing } from "./notion.mjs";
+import { markAsked, markNoticed, waitingNotices, waitingSuggestions } from "./suggest.mjs";
 import { esc, send } from "./telegram.mjs";
 
 const DAY = 864e5;
@@ -79,22 +79,49 @@ export function olderCutoff(now) {
   return new Date(+now - RESURFACE_AFTER_DAYS * DAY).toISOString();
 }
 
-export function weeklyMessage({ added, collections, actionable, resurface = [], suggestions = [] }, today, itemsLink = null) {
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const monthName = (ym) => MONTHS[Number(ym.slice(5, 7)) - 1];
+const percent = (m) => Math.round((m.changed / m.filed) * 100);
+const MIN_FOR_RATE = 5;
+
+// In the first week of a month, how much of last month's filing was changed by hand,
+// against the month before. Says nothing when there's too little to go on.
+export function filingLine(rates, today) {
+  if (Number(today.slice(8, 10)) > 7) return null;
+  const d = new Date(`${today.slice(0, 7)}-01T12:00:00Z`);
+  const ym = (n) => { const x = new Date(d); x.setUTCMonth(x.getUTCMonth() - n); return x.toISOString().slice(0, 7); };
+  const last = rates.find((r) => r.month === ym(1));
+  if (!last || last.filed < MIN_FOR_RATE) return null;
+  const before = rates.find((r) => r.month === ym(2));
+  const was = before && before.filed >= MIN_FOR_RATE ? percent(before) : null;
+  const now = percent(last);
+  const trend = was == null ? "" : now < was ? `, down from ${was}% in ${monthName(before.month)}` : now > was ? `, up from ${was}% in ${monthName(before.month)}` : `, the same as ${monthName(before.month)}`;
+  return `Of ${last.filed} things filed in ${monthName(last.month)}, ${last.changed} ${last.changed === 1 ? "was" : "were"} changed by hand (${now}%${trend}).`;
+}
+
+export function weeklyMessage({ added, collections, actionable, resurface = [], suggestions = [], notices = [], filing = null }, today, itemsLink = null) {
   const open = actionable.filter((i) => i.status !== STATUS.done && !(i.due && i.due < today));
   const byDue = (a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999");
   const todo = open.filter((i) => i.nextStep).sort(byDue).slice(0, 8);
   const offers = open.filter((i) => i.offer && !i.nextStep).sort(byDue).slice(0, 8);
   const coming = open.filter((i) => i.due && !i.nextStep && !i.offer && i.due <= addDays(today, 14)).sort(byDue).slice(0, 8);
-  if (!added.length && !todo.length && !offers.length && !coming.length && !resurface.length && !suggestions.length) return null;
+  if (!added.length && !todo.length && !offers.length && !coming.length && !resurface.length && !suggestions.length && !notices.length) return null;
   const parts = [`<b>This week</b>\n${added.length} saved${collections.length ? `, ${collections.length} new collection${collections.length === 1 ? "" : "s"}: ${collections.map((c) => `<a href="${esc(c.url)}">${esc(c.name)}</a>`).join(", ")}` : ""}.`];
   if (todo.length) parts.push(`<b>To do</b>\n${todo.map((i) => line(i, today)).join("\n")}`);
   if (offers.length) parts.push(`<b>On offer</b>\n${offers.map((i) => line(i, today)).join("\n")}`);
   if (coming.length) parts.push(`<b>Coming up</b>\n${coming.map((i) => line(i, today)).join("\n")}`);
+  if (notices.length) parts.push(`<b>Noticed</b>\n${notices.map(noticeLine).join("\n")}`);
+  if (filing) parts.push(`<b>Filing</b>\n${esc(filing)}`);
   if (resurface.length) parts.push(`<b>From a while ago</b>\n${resurface.map((i) => `• ${link(i)}${i.summary ? `: ${esc(i.summary.split(/(?<=\.)\s/)[0])}` : ""}`).join("\n")}`);
   if (suggestions.length) parts.push(`<b>Suggested tidying</b>\n${suggestions.map((s, n) => `${n + 1}. ${esc(s.title)}${s.reason ? `. <i>${esc(s.reason)}</i>` : ""}`).join("\n")}`);
   if (itemsLink) parts.push(`<a href="${esc(itemsLink)}">Open Items in Notion</a>`);
   return parts.join("\n\n");
 }
+
+const noticeLine = (s) => {
+  const items = (s.action.items ?? []).map((id, n) => ({ id, title: s.action.titles?.[n] })).filter((i) => i.title);
+  return `• ${esc(s.title)}${items.length ? `\n  ${items.map((i) => `<a href="https://www.notion.so/${esc(i.id)}">${esc(i.title)}</a>`).join(" · ")}` : ""}`;
+};
 
 // One row of buttons per suggestion, numbered to match the message.
 export const suggestionButtons = (suggestions) => suggestions.map((s, n) => [
@@ -106,18 +133,22 @@ export const suggestionButtons = (suggestions) => suggestions.map((s, n) => [
 export async function sendWeekly(now = new Date(), { test = false } = {}) {
   const today = localDate(now).iso;
   const since = new Date(+now - 7 * DAY).toISOString();
-  const [{ items: added, collections }, actionable, itemsLink, older, waiting] = await Promise.all([
+  const twoMonths = new Date(+now - 70 * DAY).toISOString();
+  const [{ items: added, collections }, actionable, itemsLink, older, waiting, notices, rates] = await Promise.all([
     addedSince(since), actionableItems(), databaseUrl().catch(() => null),
-    olderItems(olderCutoff(now)).catch(() => []), waitingSuggestions().catch(() => []),
+    olderItems(olderCutoff(now)).catch(() => []), waitingSuggestions().catch(() => []), waitingNotices().catch(() => []),
+    correctionRates(twoMonths).catch(() => []),
   ]);
   const resurface = pickResurface(older, { recentTags: added.flatMap((i) => i.tags ?? []), today });
   const suggestions = waiting.slice(0, 5);
-  const text = weeklyMessage({ added, collections, actionable, resurface, suggestions }, today, itemsLink);
+  const filing = filingLine(rates, today);
+  const text = weeklyMessage({ added, collections, actionable, resurface, suggestions, notices, filing }, today, itemsLink);
   if (!text) return false;
   await send(config.ownerId, text, suggestions.length ? { reply_markup: { inline_keyboard: suggestionButtons(suggestions) } } : {});
   if (!test) {
     for (const i of resurface) await markResurfaced(i.id, today).catch((e) => console.warn("Couldn't mark resurfaced", e.message));
     for (const s of suggestions) await markAsked(s.id, today).catch((e) => console.warn("Couldn't mark asked", e.message));
+    for (const s of notices) await markNoticed(s.id, today).catch((e) => console.warn("Couldn't mark noticed", e.message));
   }
   return true;
 }

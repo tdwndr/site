@@ -1,5 +1,5 @@
 // Keeping the structure tidy: collection summaries kept current, older items moved into
-// a better home straight away, and bigger changes (merging, splitting, renaming or
+// a better home straight away, patterns in what's been saved noted, and bigger changes (merging, splitting, renaming or
 // retiring collections, removing duplicates) suggested rather than made. A suggestion is made once approved, with a
 // tap in Telegram or by setting its Status to Approved in Notion.
 //
@@ -31,10 +31,14 @@ export const Action = z.discriminatedUnion("type", [
   z.object({ type: z.literal("new"), name: z.string().min(1).max(80), area: z.enum(["personal", "work"]), summary: z.string(), items: z.array(z.string()).min(2).max(30) }),
   z.object({ type: z.literal("duplicate"), keep: z.string(), remove: z.array(z.string()).min(1).max(10) }),
   z.object({ type: z.literal("split"), from: z.string(), name: z.string().min(1).max(80), area: z.enum(["personal", "work"]), summary: z.string(), items: z.array(z.string()).min(2).max(30) }),
+  // Not a change: something noticed, told once in Sunday's message. `titles` is filled in
+  // when it's recorded.
+  z.object({ type: z.literal("notice"), items: z.array(z.string()).min(3).max(8), titles: z.array(z.string()).optional() }),
 ]);
 
 // Small changes are made straight away and logged; big ones wait for approval.
 export const SMALL = new Set(["move", "new"]);
+const MAX_NOTICES = 2;
 
 export const ReviewUpdates = z.object({
   summaries: z.array(z.object({ collection: z.string(), summary: z.string().min(3).max(400) })),
@@ -58,8 +62,10 @@ Big changes, shown to the person and made only if they approve:
 - retire: a collection that has gone quiet and served its purpose (a trip that's happened, an event that's passed). Retiring hides it; nothing is deleted.
 - duplicate: the same thing saved more than once ("keep" the fuller one).
 
+3. Noticed, as "suggestions" with action "notice": when they've saved three or more similar things lately (look at "recent" first), a short note that helps them see the pattern or choose. The title is the note itself, up to 120 characters, and the reason says what it's based on. For example: "Three desk lamps saved in two weeks. The Anglepoise is the cheapest at £95; the other two are brass." Use only what the items say: no prices, sizes or opinions that aren't in them. At most two, and only for a real pattern.
+
 Rules:
-- At most five changes in all. None is fine, and usually right.
+- At most five changes in all, plus up to two notes. None is fine, and usually right.
 - Never repeat a suggestion that's waiting or that they declined, in any wording.
 - Only use ids from this file. Never suggest anything that deletes their words: duplicates keep every comment.
 - Titles say the change plainly, in sentence case: "Merge “Type design” into “Typography”". Reasons say what the evidence shows in a few words: "Both hold font specimens; 3 items each".
@@ -133,6 +139,8 @@ export async function listReview(dir, { now = new Date() } = {}) {
         lastAdded: members[0]?.sent ?? null, items: members.slice(0, 40),
       };
     }),
+    // Everything saved in the last fortnight: where a pattern shows first.
+    recent: all.filter((i) => Date.parse(i.sent) >= +now - 14 * DAY).sort((a, b) => b.sent.localeCompare(a.sent)).slice(0, 80),
     // Older items with no collection, the newest 150: candidates to move or group.
     unsorted: unsorted.map(itemBrief).filter((i) => Date.parse(i.sent) < +now - 3 * DAY).sort((a, b) => b.sent.localeCompare(a.sent)).slice(0, 150),
     likelyDuplicates: likelyDuplicates(all).map((ids) => ids.map((id) => all.find((i) => i.id === id))),
@@ -151,7 +159,7 @@ function canon(a) {
     case "move": return { type: a.type, items: sorted(a.items), into: norm(a.into) };
     case "new": return { type: a.type, items: sorted(a.items) };
     case "duplicate": return { type: a.type, ids: sorted([a.keep, ...a.remove]) };
-    case "split": return { type: a.type, items: sorted(a.items) };
+    case "split": case "notice": return { type: a.type, items: sorted(a.items) };
     default: return { type: a.type, collection: norm(a.collection) };
   }
 }
@@ -165,6 +173,7 @@ function refs(a) {
     case "new": return { collections: [], items: a.items };
     case "duplicate": return { collections: [], items: [a.keep, ...a.remove] };
     case "split": return { collections: [a.from], items: a.items };
+    case "notice": return { collections: [], items: a.items };
   }
 }
 
@@ -173,7 +182,8 @@ export async function applyReview(dir, { now = new Date(), max = 5 } = {}) {
   const updates = ReviewUpdates.parse(JSON.parse(await readFile(path.join(dir, "review-updates.json"), "utf8")));
   const { suggestions } = await ensureDatabases();
   const collectionIds = new Set(data.collections.map((c) => c.id));
-  const itemIds = new Set([...data.collections.flatMap((c) => c.items.map((i) => i.id)), ...data.unsorted.map((i) => i.id), ...data.likelyDuplicates.flat().map((i) => i.id)]);
+  const known = [...data.collections.flatMap((c) => c.items), ...data.unsorted, ...(data.recent ?? []), ...data.likelyDuplicates.flat()];
+  const titles = new Map(known.map((i) => [i.id, i.title]));
   const report = [];
   const log = [];
 
@@ -187,12 +197,15 @@ export async function applyReview(dir, { now = new Date(), max = 5 } = {}) {
 
   const earlier = await readSuggestions();
   let added = 0;
+  let noticed = 0;
   for (const s of updates.suggestions) {
     const r = refs(s.action);
-    const bad = [...r.collections.filter((x) => !collectionIds.has(norm(x))), ...r.items.filter((x) => !itemIds.has(norm(x)))];
+    const bad = [...r.collections.filter((x) => !collectionIds.has(norm(x))), ...r.items.filter((x) => !titles.has(norm(x)))];
     if (bad.length) { report.push({ ok: false, what: s.title, reason: `unknown ids: ${bad.join(", ")}` }); continue; }
-    if (earlier.some((e) => sameAction(e.action, s.action) && (e.status !== SUGGESTION_STATUS.done || SMALL.has(s.action.type)))) { report.push({ ok: false, what: s.title, reason: "already suggested" }); continue; }
-    if (added >= max) { report.push({ ok: false, what: s.title, reason: `more than ${max} at once` }); continue; }
+    if (earlier.some((e) => sameAction(e.action, s.action) && (e.status !== SUGGESTION_STATUS.done || SMALL.has(s.action.type) || s.action.type === "notice"))) { report.push({ ok: false, what: s.title, reason: "already suggested" }); continue; }
+    const notice = s.action.type === "notice";
+    if (notice ? noticed >= MAX_NOTICES : added >= max) { report.push({ ok: false, what: s.title, reason: `more than ${notice ? MAX_NOTICES : max} at once` }); continue; }
+    if (notice) s.action.titles = s.action.items.map((x) => titles.get(norm(x)));
     const small = SMALL.has(s.action.type);
     let done = null;
     if (small) {
@@ -208,10 +221,11 @@ export async function applyReview(dir, { now = new Date(), max = 5 } = {}) {
         Action: { rich_text: text(JSON.stringify(s.action)) },
       },
     });
-    added++;
+    if (notice) noticed++; else added++;
     earlier.push({ action: s.action, status: small ? SUGGESTION_STATUS.done : SUGGESTION_STATUS.waiting });
-    report.push({ ok: true, what: `${small ? "Done" : "Suggested"}: ${s.title}` });
-    log.push([small ? "Done: " : "Suggested: ", { mention: norm(page.id) }, ...(done ? [` (${done})`] : [])]);
+    const verb = small ? "Done" : notice ? "Noticed" : "Suggested";
+    report.push({ ok: true, what: `${verb}: ${s.title}` });
+    log.push([`${verb}: `, { mention: norm(page.id) }, ...(done ? [` (${done})`] : [])]);
   }
   if (log.length) await logRun(`${sessionLabel(now)} · review`, log).catch((e) => console.warn("Couldn't write the filing log:", e.message));
   return report;
@@ -256,6 +270,7 @@ export async function perform(action) {
       for (const id of a.items) await setCollection(norm(id), c.id);
       return `moved ${a.items.length} items to “${a.name}”`;
     }
+    case "notice": return "noted";
     case "duplicate": {
       const keep = norm(a.keep);
       for (const id of a.remove.map(norm).filter((x) => x !== keep)) {
@@ -301,9 +316,14 @@ export async function applyApproved() {
   return done;
 }
 
+// Waiting changes, which get buttons, and waiting notes, which are told once.
 export async function waitingSuggestions() {
-  return (await readSuggestions()).filter((s) => s.status === SUGGESTION_STATUS.waiting && s.action);
+  return (await readSuggestions()).filter((s) => s.status === SUGGESTION_STATUS.waiting && s.action && s.action.type !== "notice");
 }
+export async function waitingNotices() {
+  return (await readSuggestions()).filter((s) => s.status === SUGGESTION_STATUS.waiting && s.action?.type === "notice");
+}
+export const markNoticed = (id, isoDate) => notion().pages.update({ page_id: id, properties: { Status: { select: { name: SUGGESTION_STATUS.done } }, Asked: { date: { start: isoDate } } } });
 
 export const markAsked = (id, isoDate) => notion().pages.update({ page_id: id, properties: { Asked: { date: { start: isoDate } } } });
 

@@ -7,13 +7,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fakeServices, fakeFiling, fakeLink } from "./helpers.mjs";
 import { webhookSecret } from "../src/config.mjs";
-import { itemsFromMessages, createCollection, createEntry, corrections, ensureDatabases, fileEntry, ITEMS, COLLECTIONS, SUGGESTIONS, setCollection, STATUS, SUGGESTION_STATUS, recordFiledAs } from "../src/notion.mjs";
+import { itemsFromMessages, correctionRates, createCollection, createEntry, corrections, ensureDatabases, fileEntry, ITEMS, COLLECTIONS, SUGGESTIONS, setCollection, STATUS, SUGGESTION_STATUS, recordFiledAs } from "../src/notion.mjs";
 import { quickKind, setFilingDepsForTests } from "../src/filing.mjs";
 import { parseQuery, search, searchQuery, searchReply } from "../src/search.mjs";
-import { checkPrices, compare, setPriceFetchForTests } from "../src/prices.mjs";
+import { checkPrices, compare, joinOffer, setPriceFetchForTests, splitOffer } from "../src/prices.mjs";
 import { offerFrom, parseHtml } from "../src/link.mjs";
-import { applyApproved, applyReview, likelyDuplicates, listReview } from "../src/suggest.mjs";
-import { pickResurface, sendWeekly } from "../src/digest.mjs";
+import { Action, applyApproved, applyReview, likelyDuplicates, listReview } from "../src/suggest.mjs";
+import { filingLine, pickResurface, sendWeekly } from "../src/digest.mjs";
 import { fetchLink, looksBlocked, titleFromAddress } from "../src/link.mjs";
 import { buildContent } from "../src/ai.mjs";
 import telegram from "../../../netlify/functions/capture-telegram.mjs";
@@ -252,6 +252,47 @@ test("small changes from the review are made straight away; splitting waits", as
 
 // ---------- resurfacing ----------
 
+test("the review notices similar saves and Sunday's message says so once", async () => {
+  const lamps = [];
+  for (const t of ["Anglepoise desk lamp", "Brass desk lamp", "Glass desk lamp"]) lamps.push(await item(t, { kind: "wishlist" }));
+  const data = await listReview(dir);
+  assert.ok(lamps.every((l) => data.recent.some((r) => r.id === l.id)), "this fortnight's saves are listed");
+  const note = { title: "Three desk lamps saved this week. Two are brass.", reason: "Similar wish list items", action: { type: "notice", items: lamps.map((l) => l.id) } };
+  assert.equal(Action.safeParse({ type: "notice", items: [lamps[0].id, lamps[1].id] }).success, false, "fewer than three isn't a pattern");
+  await writeFile(path.join(dir, "review-updates.json"), JSON.stringify({ summaries: [], suggestions: [note] }));
+  const report = await applyReview(dir);
+  assert.equal(report[0].what, "Noticed: Three desk lamps saved this week. Two are brass.");
+
+  assert.equal(await sendWeekly(new Date()), true);
+  const last = sends().at(-1).body;
+  assert.match(last.text, /<b>Noticed<\/b>\n• Three desk lamps saved this week\. Two are brass\.\n  <a href="https:\/\/www\.notion\.so\/[0-9a-f]+">Anglepoise desk lamp<\/a> · /);
+  assert.ok(!(last.reply_markup?.inline_keyboard ?? []).flat().some((b) => b.text.includes("Three")), "no buttons for a note");
+  const rec = inDs(SUGGESTIONS).find((p) => prop(p, "Suggestion") === note.title);
+  assert.equal(prop(rec, "Status"), SUGGESTION_STATUS.done, "told once");
+  await sendWeekly(new Date());
+  assert.doesNotMatch(sends().at(-1).body.text, /desk lamps/);
+  const again = await applyReview(dir);
+  assert.match(again[0].reason, /already suggested/);
+});
+
+test("how much filing was changed by hand is counted by month, and said in the first week", async () => {
+  const a = await item("Counted one", {});
+  await recordFiledAs(a.id, { category: "Read later", area: "Personal", collection: null });
+  const b = await item("Counted two", {});
+  await recordFiledAs(b.id, { category: "Read later", area: "Personal", collection: null });
+  fakes.notion.pages.get(b.id).properties.Category = { select: { name: "Watch" } };
+  const rates = await correctionRates(new Date(Date.now() - 864e5).toISOString());
+  assert.equal(rates.length, 1);
+  assert.ok(rates[0].filed >= 2 && rates[0].changed >= 1);
+
+  const months = [{ month: "2026-11", filed: 40, changed: 3 }, { month: "2026-10", filed: 25, changed: 3 }];
+  assert.equal(filingLine(months, "2026-12-06"), "Of 40 things filed in November, 3 were changed by hand (8%, down from 12% in October).");
+  assert.equal(filingLine(months, "2026-12-13"), null, "only in the first week");
+  assert.equal(filingLine([{ month: "2026-11", filed: 4, changed: 1 }], "2026-12-06"), null, "too few to say");
+  assert.equal(filingLine([{ month: "2026-11", filed: 10, changed: 1 }], "2026-12-01"), "Of 10 things filed in November, 1 was changed by hand (10%).");
+  assert.equal(filingLine([{ month: "2025-12", filed: 10, changed: 2 }, { month: "2025-11", filed: 10, changed: 2 }], "2026-01-03"), "Of 10 things filed in December, 2 were changed by hand (20%, the same as November).");
+});
+
 test("older things come back up, related ones first, and not again for months", () => {
   const today = "2026-12-14";
   const older = [
@@ -327,6 +368,20 @@ test("a real price drop or a restock becomes an offer; noise and first looks don
   assert.equal(compare({ ...seen, currency: "EUR" }, { price: "30", priceCurrency: "GBP" }).price, null, "another currency isn't compared");
   assert.equal(compare({ ...seen, stock: "Out of stock" }, { price: "40.99", priceCurrency: "GBP", availability: "In stock" }).offer, "Back in stock at £40.99");
   assert.equal(compare({ ...seen, amount: 36.99, offer: "Price down to £36.99 from £40.99" }, { price: "40.99", priceCurrency: "GBP" }).offer, null, "a drop that's over is cleared");
+});
+
+test("an offer filed with the item is kept beside the price check's own", () => {
+  const filed = "10% off with code LAMP";
+  assert.deepEqual(splitOffer(filed), { watch: null, filed });
+  const both = joinOffer("Price down to £36.99 from £40.99", filed);
+  assert.equal(both, "Price down to £36.99 from £40.99 · 10% off with code LAMP");
+  assert.deepEqual(splitOffer(both), { watch: "Price down to £36.99 from £40.99", filed });
+  assert.equal(joinOffer(null, filed), filed);
+  assert.equal(joinOffer(null, null), null);
+  // A drop on an item with a filed offer is still noticed, and still cleared when it's over.
+  const seen = { amount: 36.99, currency: "GBP", checked: "2026-12-13", stock: "In stock", offer: both };
+  assert.equal(compare(seen, { price: "40.99", priceCurrency: "GBP" }).offer, null);
+  assert.equal(compare({ ...seen, offer: filed }, { price: "40.99", priceCurrency: "GBP" }).offer, undefined, "a filed offer is never cleared");
 });
 
 test("wish list pages are checked once a day, and a drop is left for the morning nudge", async () => {

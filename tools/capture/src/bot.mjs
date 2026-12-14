@@ -1,8 +1,7 @@
 // Handles every message sent to the Telegram bot.
 import { config } from "./config.mjs";
-import { addNote, databaseUrl, itemsFromMessages, setStatus, STATUS, trash } from "./notion.mjs";
+import { addNote, databaseUrl, itemsFromMessages } from "./notion.mjs";
 import { downloadFile, esc, react, send, tg } from "./telegram.mjs";
-import { entryFromMessage } from "./format.mjs";
 import { absorbComment, attachComment, connectSession, couldBeComment, fileAll, save } from "./filing.mjs";
 import { search, searchQuery, searchReply } from "./search.mjs";
 import { decide } from "./suggest.mjs";
@@ -45,23 +44,11 @@ async function onSuggestion(q, approve, id) {
   return tg("answerCallbackQuery", { callback_query_id: q.id, text: message.slice(0, 190), show_alert: !ok }).catch(() => {});
 }
 
-// Buttons on replies sent by earlier versions, which still sit in the chat.
+// The only buttons are under suggestions: s:y:<id> or s:n:<id>.
 async function onButton(q) {
-  const chatId = q.message?.chat?.id;
-  const messageId = q.message?.message_id;
-  const [action, id, extra] = (q.data ?? "").split(":");
-  if (action === "s") return onSuggestion(q, id === "y", extra);
-  const entry = entryFromMessage(q.message) ?? { id, url: null };
-  const answer = (text) => tg("answerCallbackQuery", { callback_query_id: q.id, text }).catch(() => {});
-  if (action === "x") {
-    await trash(id);
-    await tg("editMessageText", { chat_id: chatId, message_id: messageId, text: "Deleted. It’s in Notion’s trash for 30 days if you change your mind." });
-    return answer("Deleted");
-  }
-  const done = action === "d";
-  await setStatus(id, done ? STATUS.done : STATUS.inbox);
-  if (entry.url) await tg("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [[{ text: "Open in Notion", url: entry.url }]] } }).catch(() => {});
-  return answer(done ? "Marked done" : "Back in the inbox");
+  const [action, answer, id] = (q.data ?? "").split(":");
+  if (action === "s" && id) return onSuggestion(q, answer === "y", id);
+  return tg("answerCallbackQuery", { callback_query_id: q.id }).catch(() => {});
 }
 
 // Saves and files a message. `later` receives the work, so the webhook can answer
@@ -104,11 +91,9 @@ export async function handleUpdate(update, later = (p) => p) {
   }
 
 
-  // A reply to something already saved adds a note to it. Replies to the bot's own
-  // messages from earlier versions work too.
+  // A reply to something already saved adds a note to it.
   if (m.reply_to_message && m.text) {
-    const legacy = entryFromMessage(m.reply_to_message);
-    const ids = legacy ? [legacy.id] : (await itemsFromMessages([m.reply_to_message.message_id]).catch(() => [])).map((x) => x.id);
+    const ids = (await itemsFromMessages([m.reply_to_message.message_id]).catch(() => [])).map((x) => x.id);
     if (ids.length) {
       for (const id of ids) await addNote(id, m.text);
       await saved();
