@@ -2,7 +2,7 @@
 // calendar of what's coming up, and an overview on the home page. All of this is best
 // effort: if Notion refuses a view, capture and filing carry on as normal.
 import { config, KIND_LABELS } from "./config.mjs";
-import { COLLECTION_STATUS, COLLECTIONS, ensureDatabases, INFERENCE, ITEMS, notion, PROFILE, STATUS, text } from "./notion.mjs";
+import { COLLECTION_STATUS, COLLECTIONS, ensureDatabases, INFERENCE, ITEMS, notion, PROFILE, STATUS, SUGGESTION_STATUS, SUGGESTIONS, text } from "./notion.mjs";
 
 export const OVERVIEW_HEADING = "Overview";
 export const TO_FILE_HEADING = "To file";
@@ -62,6 +62,16 @@ function profileViews(p) {
   ];
 }
 
+// Suggestions: what's waiting for an answer, and everything suggested so far.
+function suggestionViews(p) {
+  return [
+    { name: "Waiting", type: "table", filter: { property: "Status", select: { equals: SUGGESTION_STATUS.waiting } },
+      configuration: { type: "table", properties: ids(p, ["Suggestion", "Status", "Reason", "Asked"]) } },
+    { name: "Everything", type: "table",
+      configuration: { type: "table", properties: ids(p, ["Suggestion", "Status", "Reason", "Asked"]) } },
+  ];
+}
+
 const collectionGalleryConfig = (p) => ({ type: "gallery", cover: { type: "page_cover" }, cover_size: "large", cover_aspect: "cover", properties: ids(p, ["Area", "Summary", "Item count"]) });
 
 async function existingViewNames(ds) {
@@ -97,9 +107,10 @@ async function addViews(target, label, views, report) {
 // views are matched by name, and the overview by its heading. Returns what happened.
 export async function ensureViews() {
   const report = [];
-  const { items, collections, profile } = await ensureDatabases();
+  const { items, collections, profile, suggestions } = await ensureDatabases();
   await addViews(items, ITEMS, itemViews(items.properties), report);
   await addViews(profile, PROFILE, profileViews(profile.properties), report);
+  if (suggestions) await addViews(suggestions, SUGGESTIONS, suggestionViews(suggestions.properties), report);
   await addViews(collections, COLLECTIONS, [
     { name: "Gallery", type: "gallery", sorts: collections.properties["Last added"] ? [{ property: "Last added", direction: "descending" }] : undefined, configuration: collectionGalleryConfig(collections.properties) },
   ], report);

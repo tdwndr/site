@@ -148,18 +148,39 @@ async function youtube(url, fetchImpl, signal) {
   return { url, title: j.title, description: `Video by ${j.author_name}`, siteName: "YouTube", type: "video", image: j.thumbnail_url, text: null };
 }
 
-export async function fetchLink(url, { fetchImpl = fetch, timeoutMs = 8000 } = {}) {
-  if (!isFetchable(url)) return { url, error: "Not a public web address" };
+// Signs that a site answered with a bot check instead of the page.
+const BLOCKED_TITLE = /^(just a moment|attention required|access denied|are you a robot|robot check|pardon our interruption|verify you are (a )?human|security check|forbidden|403|request blocked|one more step|captcha)/i;
+export function looksBlocked(page) {
+  if (!page || page.binary) return false;
+  if (page.error) return /answered (401|403|406|429|451|503)|took too long|Couldn't load/.test(page.error);
+  if (page.title && BLOCKED_TITLE.test(page.title)) return true;
+  if (/enable (javascript|cookies)( and cookies)? to continue|checking your browser/i.test(page.text ?? "")) return true;
+  return !page.title && !page.description && !page.text;
+}
+
+// A readable title from the address itself, for when the page can't be read at all:
+// /product/alpha-running-backpack/ gives "Alpha running backpack".
+export function titleFromAddress(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  const seg = u.pathname.split("/").filter(Boolean).reverse()
+    .map((x) => decodeURIComponent(x).replace(/\.(html?|php|aspx?)$/i, ""))
+    .find((x) => /[a-z]{3}/i.test(x) && !/^(p|dp|product|products|item|items|collections?|shop|en|en-gb|uk|gb|index)$/i.test(x));
+  if (!seg) return null;
+  const words = seg.replace(/[-_+]+/g, " ").replace(/\b[0-9a-f]{8,}\b/gi, "").replace(/\s+/g, " ").trim();
+  return words.length >= 3 ? words[0].toUpperCase() + words.slice(1).toLowerCase() : null;
+}
+
+// Link-preview crawlers that many sites let through to their preview tags, because
+// that's how links show up in messages.
+const PREVIEW_AGENTS = ["facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)", "Twitterbot/1.0"];
+
+async function attempt(url, { fetchImpl, timeoutMs, ua = UA }) {
   const signal = AbortSignal.timeout(timeoutMs);
   try {
-    const host = new URL(url).hostname.replace(/^www\.|^m\./, "");
-    if (host === "youtube.com" || host === "youtu.be") {
-      const y = await youtube(url, fetchImpl, signal).catch(() => null);
-      if (y) return y;
-    }
     const res = await fetchImpl(url, {
       redirect: "follow", signal,
-      headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml,application/pdf,image/*;q=0.8,*/*;q=0.5", "accept-language": "en-GB,en;q=0.9" },
+      headers: { "user-agent": ua, accept: "text/html,application/xhtml+xml,application/pdf,image/*;q=0.8,*/*;q=0.5", "accept-language": "en-GB,en;q=0.9" },
     });
     const finalUrl = res.url || url;
     const type = (res.headers.get("content-type") || "").toLowerCase();
@@ -175,6 +196,48 @@ export async function fetchLink(url, { fetchImpl = fetch, timeoutMs = 8000 } = {
   } catch (e) {
     return { url, error: e.name === "TimeoutError" ? "The page took too long to load" : "Couldn't load the page" };
   }
+}
+
+// The Internet Archive's latest copy of a page, if it has one. Only the address is
+// sent, and only for pages the site itself wouldn't serve.
+async function fromArchive(url, { fetchImpl, timeoutMs }) {
+  const res = await fetchImpl(`https://archive.org/wayback/available?url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) return null;
+  const snap = (await res.json())?.archived_snapshots?.closest;
+  if (!snap?.available || !snap.timestamp) return null;
+  const page = await attempt(`https://web.archive.org/web/${snap.timestamp}id_/${url}`, { fetchImpl, timeoutMs });
+  if (looksBlocked(page) || page.binary) return null;
+  const t = snap.timestamp;
+  return { ...page, url, archived: `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6, 8)}` };
+}
+
+const archiveAllowed = () => (globalThis.Netlify?.env?.get?.("CAPTURE_ARCHIVE_FALLBACK") ?? process.env.CAPTURE_ARCHIVE_FALLBACK ?? "on") !== "off";
+
+// Reads a link. Sites that turn away ordinary requests are tried as a link-preview
+// crawler, then from the Internet Archive; failing all of that, the address itself
+// gives a title, marked as such.
+export async function fetchLink(url, { fetchImpl = fetch, timeoutMs = 8000, fallbackMs = 5000 } = {}) {
+  if (!isFetchable(url)) return { url, error: "Not a public web address" };
+  try {
+    const host = new URL(url).hostname.replace(/^www\.|^m\./, "");
+    if (host === "youtube.com" || host === "youtu.be") {
+      const y = await youtube(url, fetchImpl, AbortSignal.timeout(timeoutMs)).catch(() => null);
+      if (y) return y;
+    }
+  } catch {}
+  const first = await attempt(url, { fetchImpl, timeoutMs });
+  if (!looksBlocked(first)) return first;
+  for (const ua of PREVIEW_AGENTS) {
+    const page = await attempt(url, { fetchImpl, timeoutMs: fallbackMs, ua });
+    if (!looksBlocked(page) && (page.title || page.binary)) return { ...page, via: "preview" };
+  }
+  if (archiveAllowed()) {
+    const archived = await fromArchive(url, { fetchImpl, timeoutMs: fallbackMs }).catch(() => null);
+    if (archived) return archived;
+  }
+  const title = titleFromAddress(url);
+  const error = first.error ?? "The site showed a bot check instead of the page";
+  return { url: first.url ?? url, error, ...(title ? { title, titleFromAddress: true } : {}) };
 }
 
 // Coordinates from a Google or Apple Maps link, so a place can go on the map. Only

@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Capture | Ted Winder</title>
+<meta name="description" content="How I keep what I save from my phone: share anything to a Telegram bot, and it’s filed into Notion, grouped, and brought back when it’s useful.">
+<meta name="author" content="Ted Winder">
+<meta name="theme-color" content="#FEFCF6">
+<meta name="color-scheme" content="light">
+<link rel="canonical" href="https://tedw.co.uk/tools/capture/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Ted Winder">
+<meta property="og:url" content="https://tedw.co.uk/tools/capture/">
+<meta property="og:title" content="Capture: everything I save, filed and brought back">
+<meta property="og:description" content="Share anything to a Telegram bot. It’s filed into Notion, grouped, and brought back when it’s useful.">
+<meta property="og:image" content="https://tedw.co.uk/tools/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Ted Winder / Tools: small tools and experiments.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://tedw.co.uk/tools/og.png">
+<link rel="preload" href="/tools/ds/fonts/geist-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/fraunces-roman.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face{font-family:"Fraunces";font-style:normal;font-weight:300 500;font-display:swap;src:url(/fonts/fraunces-roman.woff2) format("woff2")}
+@font-face{font-family:"Fraunces";font-style:italic;font-weight:300 500;font-display:swap;src:url(/fonts/fraunces-italic.woff2) format("woff2")}
+@font-face{font-family:"Geist Mono";font-style:normal;font-weight:100 900;font-display:swap;src:url(/tools/ds/fonts/geist-mono.woff2) format("woff2")}
+@font-face{font-family:"Archivo";font-style:normal;font-weight:500;font-stretch:125%;font-display:swap;src:url(/fonts/archivo-500-wide.woff2) format("woff2")}
+/*
+  tedw.co.uk/tools/capture: a short write-up of Capture, the tool that files what I
+  save. Same tokens and type as /tools: one column, text first.
+*/
+:root {
+  --paper: #FEFCF6;
+  --ink: #0E1B3D;
+  --text: #4A5064;
+  --muted: #8E93A3;
+  --faint: #B9BCC6;
+  --rule: #EEEADF;
+  --accent: #1A33F5;
+  --wash: #EEF1FE;
+
+  --serif: "Fraunces", "Iowan Old Style", Georgia, serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --sans: "Archivo", system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  color-scheme: light;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--text);
+  font: 300 1.075rem/1.7 var(--serif);
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+.page {
+  display: flex; flex-direction: column; min-height: 100vh; min-height: 100svh;
+  max-width: 36rem;
+  margin: 0 auto;
+  padding: clamp(2.5rem, 8vw, 5.5rem) 1.5rem calc(4rem + env(safe-area-inset-bottom, 0px));
+}
+a {
+  color: var(--ink);
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: .22em;
+}
+a:hover { color: var(--accent); text-decoration-color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
+.caps {
+  font-family: var(--sans);
+  font-weight: 500;
+  font-stretch: 125%;
+  font-variation-settings: "wdth" 125;
+  text-transform: uppercase;
+  letter-spacing: .12em;
+}
+
+.mast { display: flex; align-items: baseline; gap: .6em; font-size: .8rem; }
+.mast a { text-decoration: none; color: var(--ink); }
+.mast a:hover { color: var(--accent); }
+.mast__sep { color: var(--faint); }
+.mast__here { color: var(--muted); }
+
+.intro { margin: clamp(2.5rem, 6vw, 3.5rem) 0 0; }
+h1 {
+  margin: 0 0 .9rem;
+  color: var(--ink);
+  font-weight: 300;
+  font-size: clamp(1.9rem, 1.4rem + 2vw, 2.5rem);
+  line-height: 1.15;
+  letter-spacing: -.02em;
+}
+.intro p { margin: 0; }
+.status { margin-top: 1.1rem !important; font-family: var(--mono); font-size: .75rem; color: var(--muted); }
+
+section { margin-top: clamp(2.75rem, 7vw, 3.75rem); }
+h2 { margin: 0 0 1rem; padding-bottom: .7rem; border-bottom: 1px solid var(--rule); color: var(--muted); font-size: .7rem; }
+p { margin: 0 0 1rem; }
+strong { color: var(--ink); font-weight: 400; }
+code, .mono { font-family: var(--mono); font-size: .82em; }
+
+/* The flow, as numbered steps */
+.steps { list-style: none; margin: 0; padding: 0; counter-reset: step; }
+.steps li { counter-increment: step; display: grid; grid-template-columns: 2.25rem 1fr; padding: .55rem 0; }
+.steps li::before { content: counter(step, decimal-leading-zero); font-family: var(--mono); font-size: .75rem; line-height: 2.25; color: var(--accent); }
+.steps b { color: var(--ink); font-weight: 400; }
+
+/* A chat, as the bot sees it */
+.chat { margin: 1.4rem 0 .4rem; padding: 1rem 1.1rem; border: 1px solid var(--rule); border-radius: 14px; font-family: var(--mono); font-size: .78rem; line-height: 1.55; }
+.chat p { margin: 0; }
+.chat .me { width: fit-content; max-width: 85%; margin-left: auto; padding: .5rem .75rem; background: var(--wash); border-radius: 12px 12px 4px 12px; color: var(--ink); overflow-wrap: anywhere; }
+.chat .me + .me { margin-top: .35rem; }
+.chat .react { margin: .25rem .1rem 0 auto; width: max-content; font-size: .72rem; color: var(--muted); }
+.chat .bot { width: fit-content; max-width: 88%; margin-top: .9rem; padding: .5rem .75rem; border: 1px solid var(--rule); border-radius: 12px 12px 12px 4px; }
+.chat .bot a { color: var(--accent); text-decoration: none; }
+.cap { font-family: var(--mono); font-size: .7rem; color: var(--muted); }
+
+/* Plain definition list for what lands in Notion */
+dl { margin: 0; }
+dt { color: var(--ink); font-weight: 400; margin-top: .9rem; }
+dd { margin: 0; }
+
+.rules { margin: 0; padding-left: 1.1rem; }
+.rules li { margin: 0 0 .55rem; padding-left: .2rem; }
+.rules li::marker { color: var(--faint); }
+
+.stack { list-style: none; margin: 0; padding: 0; font-family: var(--mono); font-size: .8rem; display: grid; grid-template-columns: max-content 1fr; column-gap: 1.5rem; }
+.stack li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; padding: .4rem 0; border-top: 1px solid var(--rule); }
+.stack li:first-child { border-top: 0; }
+.stack span:first-child { color: var(--ink); }
+.stack span:last-child { color: var(--muted); }
+@media (max-width: 560px) { .stack { grid-template-columns: 1fr; } }
+
+.foot { margin-top: auto; padding-top: clamp(4rem, 10vw, 6rem); font-size: .58rem; color: var(--muted); text-align: center; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="mast caps">
+    <a href="/">Ted Winder</a><span class="mast__sep" aria-hidden="true">/</span><a href="/tools/">Tools</a><span class="mast__sep" aria-hidden="true">/</span><span class="mast__here">Capture</span>
+  </header>
+
+  <main>
+    <div class="intro">
+      <h1>Everything I save, filed and brought back when it’s useful</h1>
+      <p>Links, screenshots, receipts, photos, notes to self. I share them from whatever app I’m in, and they end up somewhere I’ll find them again, sorted without me sorting anything.</p>
+      <p class="status">A personal tool. Built for me; not open to sign up.</p>
+    </div>
+
+    <section aria-labelledby="why">
+      <h2 class="caps" id="why">The problem</h2>
+      <p>Saving things is easy: a screenshot, a bookmark, a link sent to myself. Finding them again isn’t. Each app keeps its own pile, and none of them knows that the lamp, the print and the dishes I saved this week are all present ideas, or that the code I screenshotted ends on Friday.</p>
+      <p>So I wanted one place to send everything, that does the organising itself and then helps me actually use what I kept. It isn’t an assistant. It doesn’t chat, and it isn’t a character. It works like an extension of my own memory.</p>
+    </section>
+
+    <section aria-labelledby="how">
+      <h2 class="caps" id="how">How it works</h2>
+      <ol class="steps">
+        <li><span><b>Share it.</b> From any app, to a private Telegram bot. Anything I type alongside it (“for the trip”, “nice font”) stays with it as the reason I kept it.</span></li>
+        <li><span><b>Saved straight away.</b> It goes into Notion within seconds, with the page’s title and preview image. A thumbs-up on my message says it’s safe. Nothing else comes back.</span></li>
+        <li><span><b>Filed in the evening.</b> Once a day, Claude reads everything new: what it is, whether it’s work or personal, which collection it belongs to, a short summary, and anything worth acting on.</span></li>
+        <li><span><b>Brought back.</b> A note in the morning if a discount is ending or something’s due. A short round-up on Sundays, with a couple of older things worth another look.</span></li>
+      </ol>
+
+      <div class="chat" role="img" aria-label="Example: a link shared with the comment ‘nice font’ gets a thumbs-up; a search for ‘font’ lists saved fonts.">
+        <p class="me">https://type.example/hand-lettered</p>
+        <p class="me">nice font</p>
+        <p class="react">👍</p>
+        <p class="me" style="margin-top:.9rem">?font</p>
+        <p class="bot"><a>• Hand-lettered type specimen</a> (Ideas, Sun 13 Dec)<br><a>• Free serif fonts</a> (Reference, Mon 7 Dec)</p>
+      </div>
+      <p class="cap">Sharing a link with a comment, then finding it again. Illustrative.</p>
+    </section>
+
+    <section aria-labelledby="notion">
+      <h2 class="caps" id="notion">What it builds in Notion</h2>
+      <dl>
+        <dt>A briefing at the top</dt>
+        <dd>What to act on now, open to-dos, offers, what’s coming up and what’s new, rebuilt after each run.</dd>
+        <dt>Items</dt>
+        <dd>Everything I’ve sent, with a cover image, a category, my own words, where it came from, and the details worth keeping: a price, an address, a booking reference.</dd>
+        <dt>Collections</dt>
+        <dd>Themes that last, such as a trip, a renovation or someone I’m buying for. They form on their own when my words point to one or a second item shares a theme, and keep a running summary.</dd>
+        <dt>A profile</dt>
+        <dd>A small set of plain inferences about what I save and when, each with its evidence, used to file better. It’s mine to read, correct or delete.</dd>
+        <dt>A log and suggestions</dt>
+        <dd>What each run changed. Bigger changes, like merging two collections, are only suggested, and made with one tap.</dd>
+      </dl>
+    </section>
+
+    <section aria-labelledby="rules">
+      <h2 class="caps" id="rules">What it holds to</h2>
+      <ul class="rules">
+        <li><strong>Quiet.</strong> No “saved!” replies to wade through. It speaks only when something needs me, and says nothing on a quiet week.</li>
+        <li><strong>Never invents.</strong> Prices, dates and places come from the item or not at all. A map pin needs real coordinates. When it guesses why I kept something, the guess is labelled as one.</li>
+        <li><strong>My word is final.</strong> If I move something by hand, the next run learns from it. A correction to the profile is taken as fact.</li>
+        <li><strong>Nothing lost.</strong> Everything is saved before any filing happens, so a failure never costs an item.</li>
+        <li><strong>Fewer, truer things.</strong> Most items don’t need a collection. No catch-alls, no “misc”.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="built">
+      <h2 class="caps" id="built">How it’s built</h2>
+      <p>Small and boring on purpose: no server to look after, and the parts that need judgement run where I already pay for them.</p>
+      <ul class="stack">
+        <li><span>Telegram</span><span>Where things are sent, from the share sheet</span></li>
+        <li><span>Netlify Functions</span><span>The webhook, a morning nudge, a weekly round-up</span></li>
+        <li><span>Notion</span><span>Where everything lives, through its API</span></li>
+        <li><span>Claude Code</span><span>An evening task that files the day’s items</span></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="foot caps">© Ted Winder 2026</footer>
+
+</div>
+</body>
+</html>

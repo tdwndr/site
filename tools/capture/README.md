@@ -62,12 +62,21 @@ Everything you send.
 | Session | Things sent within 10 minutes of each other share a session, such as “Sun 13 Dec 2026, 14:05” |
 | Place | A pin on the map. Set only when the coordinates are known (see below). |
 | Telegram message | Which message it came from. Used to match comments and replies; you can hide it. |
+| Filed as | What filing chose: category, area and collection. Change any of them by hand and the next filing learns from it (see below). |
+| Filed because | One line on what decided where it went, such as “Comment says it's for Sophie” |
+| Resurfaced | When it was last brought back up in the weekly message |
 
 Inside each item:
 - the photo or file you shared
 - your original message
 - any details such as an address or booking reference
 - “Sent with” links to the other items from the same share, such as the other links in a list
+
+Before the evening batch, items already get a rough category where there's a clear sign: a YouTube link is Watch, a Spotify link Listen, a product page Wish list, a recipe page Recipes. The batch decides for real.
+
+A link you've saved before isn't saved twice. The item that has it gets a “Sent again” line with anything you wrote, and if you'd marked it done, it comes back to the Inbox.
+
+Some shops turn away anything that isn't a browser. Then the page is read the way messaging apps read link previews, and failing that, from the Internet Archive's latest copy (marked as such, as prices may have changed; set `CAPTURE_ARCHIVE_FALLBACK=off` in Netlify to never ask the archive). If nothing works, the title comes from the address, and says so.
 
 Items get a cover: the link's preview image, or the photo you sent. That's what the galleries show. Opening the set-up page again looks for any preview images that were missed.
 
@@ -87,6 +96,18 @@ Collections are themes that last, such as “Lisbon trip”, “Kitchen renovati
 - Its page shows a gallery of its items.
 
 Single passing items stay out of collections. Most things won't be in one, and that's fine.
+
+### Learning from your corrections
+
+If filing gets something wrong, fix it in Notion: change the Category or Area, or move it to another collection. Nothing else is needed. Each item remembers what filing chose (Filed as), so the next batch sees every item you changed, from what to what, and files similar things your way. The profile learns from them too.
+
+### Suggestions
+
+Some changes are bigger than filing one item: two collections that are really one, a collection whose trip has happened, older items that belong in a collection made since, the same thing saved twice. On Saturdays the batch looks over everything, keeps each collection's summary current, and suggests at most five such changes. Nothing changes until you say so:
+- Sunday's message lists them with **Do it** and **No thanks** buttons, or
+- in the **Suggestions** database on your page, set Status to **Approved** (made within five minutes) or **Declined**.
+
+A declined suggestion isn't made again. Merging moves the items and retires the old collection; retiring hides a collection without deleting anything; removing a duplicate moves its comments and notes to the one kept.
 
 ### Profile
 
@@ -124,10 +145,11 @@ Set-up adds these views. If Notion refuses one, set-up says so and everything el
 | Items | To read | Unread “Read later” items |
 | Items | Receipts | A table of receipts with amounts |
 | Collections | Gallery | Collections as large cards, most recently added to first |
-| Your page | Briefing | At the very top, in a blue box: what to act on now, to-dos, offers, what's coming up, and what's new. Rebuilt after every batch and each morning. |
+| Your page | Briefing | At the very top, in a blue box: what to act on now, to-dos, offers, what's coming up, suggestions waiting, one older thing worth another look, and what's new. Rebuilt after every batch and each morning. |
 | Your page | To file | At the top: what's waiting for the evening batch |
 | Your page | Overview | New this week, Collections, and Coming up |
-| Your page | Filing log | A page with a short recap of each filing run: what each item became, and anything not filed |
+| Your page | Filing log | A page with a short recap of each filing run: what each item became, anything not filed, profile changes and suggestions |
+| Suggestions | Waiting, Everything | Suggested changes, and what became of them |
 
 The Overview is found by its heading. To rebuild it, delete the “Overview” heading and its views, then run set-up again.
 
@@ -171,7 +193,9 @@ A link from a Maps app's share button often has the coordinates in it.
 - **Close lots of tabs at once.** In Safari's tab overview, long-press a tab group and choose **Copy Links**, then paste the list into the bot. Each link becomes its own item, all in one session.
 - **Nothing to read.** A saved message gets a thumbs-up reaction and nothing else. The bot only writes when something goes wrong, or when something needs your attention (below).
 - **Nudges.** At 8am UK time (9am in summer), a short message if something is newly on offer, or an offer, event or task is due within three days. Each item is mentioned once, and again only when its date comes close. No message when there's nothing to say.
-- **Weekly message.** On Sunday evenings: how much was saved, new collections, and what's worth acting on: to-dos, offers and dates in the next fortnight.
+- **Find something.** Start a message with a question mark: `?font`, `?lamp sophie`, `?recipes miso`. `/find` works too. The answer lists the best matches, with links to Notion and to the original. It searches names, summaries, tags, your comments and reasons, and the site; a word like “recipes” or “podcast” narrows it to that kind.
+- **Weekly message.** On Sunday evenings: how much was saved, new collections, what's worth acting on (to-dos, offers and dates in the next fortnight), a couple of older things worth another look, and any suggestions with buttons. Older things come from what you've saved more than a month ago and not marked done, preferring ones related to what you're saving now, and none comes up twice within three months.
+- **Check the messages work.** Open the set-up page with `&try=weekly` or `&try=nudge` added to its address to send that message now. A test weekly message doesn't count as having mentioned anything.
 - **Add a note.** Reply to anything you sent to add a note to that item.
 - **Browse** in Notion. Start from the Overview, or open a collection.
 
@@ -180,17 +204,19 @@ A link from a Maps app's share button often has the coordinates in it.
 | File | What it does |
 |---|---|
 | `netlify/functions/capture-telegram.mjs` | Telegram webhook. Answers straight away and files in the background. |
-| `netlify/functions/capture-sweep.mjs` | Runs every 5 minutes. Files anything left in “Filing”, such as the end of a long list of links, or items from a moment when Claude was unavailable. |
+| `netlify/functions/capture-sweep.mjs` | Runs every 5 minutes. Files anything left in “Filing”, such as the end of a long list of links, or items from a moment when Claude was unavailable, and makes suggestions approved in Notion. |
 | `netlify/functions/capture-setup.mjs` | The set-up page |
 | `tools/capture/src/notion.mjs` | Creates the databases, and reads and writes items, sessions and collections |
 | `tools/capture/src/profile.mjs` | The profile: lists the evidence for the batch, and writes its updates (`npm run profile:list`, `profile:apply`) |
+| `tools/capture/src/search.mjs` | Search from Telegram |
+| `tools/capture/src/suggest.mjs` | The Saturday review: summaries and suggestions (`npm run review:list`, `review:apply`), and making a suggestion once approved |
 | `tools/capture/src/digest.mjs` | The morning nudge and the weekly message (`netlify/functions/capture-nudge.mjs`, `capture-weekly.mjs`) |
 | `tools/capture/src/views.mjs` | Creates the galleries, board, map, calendar and overview |
 | `tools/capture/src/filing.mjs` | Saves, then files: covers, places, collections |
 | `tools/capture/src/rules.mjs` | The filing rules and the shape of a filing, shared by both modes |
 | `tools/capture/src/ai.mjs` | Instant mode: asks the Claude API to file an item (structured output). Claude also sees the item's session, the existing collections and recent unsorted items. |
 | `tools/capture/src/batch.mjs` | Batch mode: `npm run batch:list` gathers waiting items for the scheduled task, and `npm run batch:apply` writes its filings to Notion |
-| `tools/capture/src/link.mjs` | Reads web pages (title, description, preview image, main text, recipe and product data) and maps links |
+| `tools/capture/src/link.mjs` | Reads web pages (title, description, preview image, main text, recipe and product data), with fallbacks for sites that turn the bot away, and maps links |
 
 Reliability:
 - Each item is saved to Notion before Claude sees it, so nothing is lost if a step fails.
@@ -210,6 +236,7 @@ Reliability:
 
 - Only your Telegram account can use the bot, and the webhook checks a secret that only Telegram knows.
 - The set-up page needs your `CAPTURE_SECRET`.
+- When a site refuses to serve a page, its address (only the address) may be looked up at the Internet Archive. Set `CAPTURE_ARCHIVE_FALLBACK=off` to stop that.
 - Shared pages and files are stored in your Notion workspace, and read by Claude to be filed: through the API in instant mode, or in your Claude Code task in batch mode.
 - In batch mode, the Notion secret is stored in the Capture cloud environment as a network secret. Your other Claude Code sessions can't use it.
 

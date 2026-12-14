@@ -4,12 +4,16 @@ import { addNote, databaseUrl, itemsFromMessages, setStatus, STATUS, trash } fro
 import { downloadFile, esc, react, send, tg } from "./telegram.mjs";
 import { entryFromMessage } from "./format.mjs";
 import { absorbComment, attachComment, connectSession, couldBeComment, fileAll, save } from "./filing.mjs";
+import { search, searchQuery, searchReply } from "./search.mjs";
+import { decide } from "./suggest.mjs";
 
 const HELP = `Anything sent here is filed in Notion: links, screenshots, photos, receipts, PDFs, voice notes, locations or a quick note. A comment saying why helps, and a comment added when sharing is kept with the share.
 
-A list of links (every tab in a Safari tab group, say) is filed as separate items.
+A list of links (every tab in a Safari tab group, say) is filed as separate items. A link sent again is noted on the item that has it, not saved twice.
 
-Saved messages get a thumbs-up reaction; nothing else is sent unless something goes wrong. Reply to something you sent to add a note to it.`;
+Saved messages get a thumbs-up reaction; nothing else is sent unless something goes wrong. Reply to something you sent to add a note to it.
+
+To find something again, start a message with a question mark: ?font, ?lamp sophie, ?recipes. /find works too.`;
 
 // Who a forwarded message came from, and when they first sent it.
 function forwardedFrom(m) {
@@ -32,11 +36,21 @@ function pickFile(m) {
   return null;
 }
 
+// "Do it" and "No thanks" under a suggestion in the weekly message. The row for that
+// suggestion goes once it's answered.
+async function onSuggestion(q, approve, id) {
+  const { ok, message } = await decide(id, approve).catch((e) => ({ ok: false, message: `Couldn’t do that: ${e.message}` }));
+  const rows = (q.message?.reply_markup?.inline_keyboard ?? []).filter((row) => !row.some((b) => (b.callback_data ?? "").endsWith(id)));
+  await tg("editMessageReplyMarkup", { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: rows } }).catch(() => {});
+  return tg("answerCallbackQuery", { callback_query_id: q.id, text: message.slice(0, 190), show_alert: !ok }).catch(() => {});
+}
+
 // Buttons on replies sent by earlier versions, which still sit in the chat.
 async function onButton(q) {
   const chatId = q.message?.chat?.id;
   const messageId = q.message?.message_id;
-  const [action, id] = (q.data ?? "").split(":");
+  const [action, id, extra] = (q.data ?? "").split(":");
+  if (action === "s") return onSuggestion(q, id === "y", extra);
   const entry = entryFromMessage(q.message) ?? { id, url: null };
   const answer = (text) => tg("answerCallbackQuery", { callback_query_id: q.id, text }).catch(() => {});
   if (action === "x") {
@@ -69,14 +83,26 @@ export async function handleUpdate(update, later = (p) => p) {
   }
   if (fromId !== String(config.ownerId)) { await send(chatId, "This bot is private."); return; }
 
+  const saved = () => react(chatId, m.message_id).catch((e) => console.warn("Reaction failed", e.message));
+  const problem = (html) => send(chatId, html, { reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true } }).catch((e) => console.warn("Reply failed", e.message));
+
+  const query = m.text ? searchQuery(m.text) : null;
+  if (query !== null) {
+    try {
+      const found = await search(query);
+      await send(chatId, searchReply(query, found), { reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true } });
+    } catch (e) {
+      await problem(`Couldn’t search just now: ${esc(e.message)}`);
+    }
+    return;
+  }
+
   if (m.text?.startsWith("/")) {
     const link = await databaseUrl().catch(() => null);
     await send(chatId, esc(HELP) + (link ? `\n\n<a href="${esc(link)}">Open Items in Notion</a>` : ""));
     return;
   }
 
-  const saved = () => react(chatId, m.message_id).catch((e) => console.warn("Reaction failed", e.message));
-  const problem = (html) => send(chatId, html, { reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true } }).catch((e) => console.warn("Reply failed", e.message));
 
   // A reply to something already saved adds a note to it. Replies to the bot's own
   // messages from earlier versions work too.
@@ -130,6 +156,7 @@ export async function handleUpdate(update, later = (p) => p) {
       if (comment) for (const e of entries) e.input.comment = comment.trim();
     }
 
+    if (entries.every((e) => e.duplicate)) return;
     const session = await connectSession(entries);
     const results = await fileAll(entries, { session });
     const failed = [...results.values()].filter((r) => r && !r.ok);

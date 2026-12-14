@@ -26,8 +26,11 @@ function matches(page, f) {
     if ("equals" in f.select) return name === f.select.equals;
     if ("does_not_equal" in f.select) return name !== f.select.does_not_equal;
   }
+  if (f.title) return plain(v).toLowerCase().includes(f.title.contains.toLowerCase());
+  if (f.multi_select) return (v?.multi_select ?? []).some((t) => t.name === f.multi_select.contains);
   if (f.rich_text) {
     const s = plain(v);
+    if ("contains" in f.rich_text) return s.toLowerCase().includes(f.rich_text.contains.toLowerCase());
     if ("equals" in f.rich_text) return s === f.rich_text.equals;
     if ("starts_with" in f.rich_text) return s.startsWith(f.rich_text.starts_with);
     if (f.rich_text.is_not_empty) return s !== "";
@@ -40,6 +43,7 @@ function matches(page, f) {
     if ("on_or_before" in f.date) return Boolean(d) && d.slice(0, 10) <= f.date.on_or_before;
   }
   if (f.url) {
+    if ("equals" in f.url) return v?.url === f.url.equals;
     if (f.url.is_not_empty) return Boolean(v?.url);
     if (f.url.is_empty) return !v?.url;
   }
@@ -231,6 +235,7 @@ export const fakeFiling = (overrides = {}) => async ({ item, page, file, context
     offer: null, nextStep: null,
     receipt: file ? { merchant: "Pret", total: 4.5, currency: "GBP", date: "2026-12-12", category: "food" } : null,
     place: null, event: null, product: null, keyText: null,
+    filedBecause: lisbon ? "Mentions Lisbon" : null,
     ...overrides,
   };
 };

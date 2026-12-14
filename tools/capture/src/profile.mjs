@@ -12,7 +12,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { config, localDate, sessionLabel } from "./config.mjs";
-import { CONFIDENCE, ensureDatabases, INFERENCE, listCollections, logRun, notion, plain, PROFILE_KINDS, STATUS, text } from "./notion.mjs";
+import { CONFIDENCE, corrections, ensureDatabases, INFERENCE, listCollections, logRun, notion, plain, PROFILE_KINDS, STATUS, text } from "./notion.mjs";
 
 const DAY = 864e5;
 const FADE_AFTER_DAYS = 45;
@@ -37,7 +37,7 @@ Evidence:
 - Every inference lists the ids of the items it rests on, from \`items\`. Prefer two or more. An inference from a single item is Low confidence, unless their own words state it outright.
 - confidence: Low (one or two items, or a weak pattern), Medium (a clear pattern), High (a strong, repeated pattern or their own words).
 - basis: one line saying what the evidence shows, for example "4 of 6 shop links in two weeks were independent homeware brands".
-- Their own words (comment, why) are the strongest evidence. Never use the filing's guesses as evidence.
+- Their own words (comment, why) are the strongest evidence, and so are their corrections: an item they moved to another category, area or collection shows how they think about it. Never use the filing's guesses as evidence.
 - Habits come from \`stats\` and the items' sent times, not from guesswork.
 
 Keeping it current:
@@ -159,6 +159,8 @@ export async function listProfile(dir, { now = new Date() } = {}) {
     inferences: inferences.filter((i) => i.status !== INFERENCE.retired),
     items,
     stats: stats(items),
+    // Items they refiled by hand: their own word on what things are.
+    corrections: await corrections(40).catch(() => []),
   };
   await writeFile(path.join(dir, "profile.json"), JSON.stringify(data, null, 2));
   return data;

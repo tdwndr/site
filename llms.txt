@@ -102,6 +102,7 @@ Anonymous colleague feedback, quoted on the page.
 
 Small tools and experiments Ted has made, listed at https://tedw.co.uk/tools/.
 
+- [/capture](https://tedw.co.uk/tools/capture/): Everything I save from my phone, filed and brought back.
 - [/run](https://tedw.co.uk/tools/run/): A personal training plan for your next race.
 <!-- tools:end -->
 
