@@ -2,7 +2,7 @@
 // price drop or a return to stock becomes an offer on the item. The morning nudge then
 // mentions it, once, like any other offer. Plain code: no model is involved.
 import { KIND_LABELS, localDate, sessionLabel } from "./config.mjs";
-import { ensureDatabases, logRun, notion, plain, STATUS, text } from "./notion.mjs";
+import { ensureDatabases, logRun, notion, plain, queryAll, STATUS, text } from "./notion.mjs";
 import { fetchLink as realFetchLink } from "./link.mjs";
 
 let fetchLink = realFetchLink;
@@ -32,45 +32,35 @@ export function compare(item, page) {
     // Back up again: an earlier drop is over.
     else if (out.price > was && item.offer?.startsWith(DROP)) out.offer = null;
   }
-  if (out.offer === undefined && item.checked && stock === "in stock" && item.stock === "out of stock") {
+  if (out.offer === undefined && item.checked && stock === "In stock" && item.stock === "Out of stock") {
     out.offer = out.price != null ? `${RESTOCK} at ${money(out.price, cur)}` : RESTOCK;
   }
-  if (stock === "out of stock" && item.offer?.startsWith(RESTOCK)) out.offer = null;
+  if (stock === "Out of stock" && item.offer?.startsWith(RESTOCK)) out.offer = null;
   return out;
 }
 
 // Wish list items still open, with a link, least recently checked first.
 export async function wishItems() {
   const { items } = await ensureDatabases();
-  const out = [];
-  let cursor;
-  do {
-    const res = await notion().dataSources.query({
-      data_source_id: items.ds,
-      filter: { and: [
-        { property: "Category", select: { equals: KIND_LABELS.wishlist } },
-        { property: "Status", select: { equals: STATUS.inbox } },
-        { property: "Link", url: { is_not_empty: true } },
-      ] },
-      start_cursor: cursor, page_size: 100,
-    });
-    for (const p of res.results) {
-      if (p.in_trash) continue;
-      const P = p.properties;
-      out.push({
-        id: p.id.replace(/-/g, ""), title: plain(P.Name), link: P.Link.url,
-        amount: P.Amount?.number ?? null, currency: P.Currency?.select?.name ?? null,
-        stock: P.Stock?.select?.name ?? null, offer: plain(P.Offer) || null,
-        checked: P["Price checked"]?.date?.start ?? null,
-      });
-    }
-    cursor = res.has_more ? res.next_cursor : undefined;
-  } while (cursor);
+  const pages = await queryAll(items.ds, { filter: { and: [
+    { property: "Category", select: { equals: KIND_LABELS.wishlist } },
+    { property: "Status", select: { equals: STATUS.inbox } },
+    { property: "Link", url: { is_not_empty: true } },
+  ] } });
+  const out = pages.map((p) => {
+    const P = p.properties;
+    return {
+      id: p.id.replace(/-/g, ""), title: plain(P.Name), link: P.Link.url,
+      amount: P.Amount?.number ?? null, currency: P.Currency?.select?.name ?? null,
+      stock: P.Stock?.select?.name ?? null, offer: plain(P.Offer) || null,
+      checked: P["Price checked"]?.date?.start ?? null,
+    };
+  });
   return out.sort((a, b) => (a.checked ?? "").localeCompare(b.checked ?? ""));
 }
 
 // Checks what hasn't been checked today, until the time runs out. Returns what changed.
-export async function checkPrices({ now = new Date(), budgetMs = 20_000 } = {}) {
+export async function checkPrices({ now = new Date(), budgetMs = 15_000 } = {}) {
   const started = Date.now();
   const today = localDate(now).iso;
   const { items } = await ensureDatabases();
@@ -80,7 +70,9 @@ export async function checkPrices({ now = new Date(), budgetMs = 20_000 } = {}) 
   for (const item of await wishItems()) {
     if (Date.now() - started > budgetMs) break;
     if (item.checked && item.checked >= today) continue;
-    const page = await fetchLink(item.link).catch((e) => ({ error: e.message }));
+    // Quick, and without the archive: a site that blocks the bot must not use up the
+    // run, or it would be first in line again next time and nothing else would be checked.
+    const page = await fetchLink(item.link, { timeoutMs: 5000, fallbackMs: 2500, archive: false }).catch((e) => ({ error: e.message }));
     checked++;
     const properties = has("Price checked") ? { "Price checked": { date: { start: today } } } : {};
     // A page that couldn't be read, or an archived copy, says nothing about today's price.

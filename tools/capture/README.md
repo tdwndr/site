@@ -104,9 +104,11 @@ If filing gets something wrong, fix it in Notion: change the Category or Area, o
 
 ### Suggestions
 
-Some changes are bigger than filing one item: two collections that are really one, a collection whose trip has happened, older items that belong in a collection made since, the same thing saved twice. On Saturdays the batch looks over everything, keeps each collection's summary current, and suggests at most five such changes. Nothing changes until you say so:
-- Sunday's message lists them with **Do it** and **No thanks** buttons, or
-- in the **Suggestions** database on your page, set Status to **Approved** (made within five minutes) or **Declined**.
+On Saturdays the batch looks over everything and keeps each collection's summary current.
+- **Small changes are made straight away** and logged: older items moved into a collection that suits them, or a new collection started when older items share a lasting theme.
+- **Big changes are suggested**, at most five at a time: merging, splitting, renaming or retiring a collection, or removing a duplicate. Nothing changes until you say so:
+  - Sunday's message lists them with **Do it** and **No thanks** buttons, or
+  - in the **Suggestions** database on your page, set Status to **Approved** (made within five minutes) or **Declined**.
 
 A declined suggestion isn't made again. Merging moves the items and retires the old collection; retiring hides a collection without deleting anything; removing a duplicate moves its comments and notes to the one kept.
 

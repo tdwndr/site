@@ -1,6 +1,6 @@
-// Keeping the structure tidy: collection summaries kept current, and bigger changes
-// (merging, renaming or retiring collections, moving older items in, removing
-// duplicates) suggested rather than made. A suggestion is made once approved, with a
+// Keeping the structure tidy: collection summaries kept current, older items moved into
+// a better home straight away, and bigger changes (merging, splitting, renaming or
+// retiring collections, removing duplicates) suggested rather than made. A suggestion is made once approved, with a
 // tap in Telegram or by setting its Status to Approved in Notion.
 //
 // Run by the batch task on Saturdays, so suggestions are ready for Sunday's message:
@@ -15,8 +15,10 @@ import { z } from "zod";
 import { AREAS, localDate, sessionLabel, weeklyDue } from "./config.mjs";
 import {
   addComment, COLLECTION_STATUS, createCollection, ensureDatabases, logRun, notion, plain, readEntry, setCollection,
-  STATUS, SUGGESTION_STATUS, text, trash, updateCollection,
+  queryAll as queryPages, STATUS, SUGGESTION_STATUS, text, trash, updateCollection,
 } from "./notion.mjs";
+
+const queryAll = (ds, filter, limit) => queryPages(ds, { filter, limit });
 
 const norm = (id) => String(id ?? "").replace(/-/g, "");
 const DAY = 864e5;
@@ -28,7 +30,11 @@ export const Action = z.discriminatedUnion("type", [
   z.object({ type: z.literal("move"), items: z.array(z.string()).min(1).max(30), into: z.string() }),
   z.object({ type: z.literal("new"), name: z.string().min(1).max(80), area: z.enum(["personal", "work"]), summary: z.string(), items: z.array(z.string()).min(2).max(30) }),
   z.object({ type: z.literal("duplicate"), keep: z.string(), remove: z.array(z.string()).min(1).max(10) }),
+  z.object({ type: z.literal("split"), from: z.string(), name: z.string().min(1).max(80), area: z.enum(["personal", "work"]), summary: z.string(), items: z.array(z.string()).min(2).max(30) }),
 ]);
+
+// Small changes are made straight away and logged; big ones wait for approval.
+export const SMALL = new Set(["move", "new"]);
 
 export const ReviewUpdates = z.object({
   summaries: z.array(z.object({ collection: z.string(), summary: z.string().min(3).max(400) })),
@@ -37,33 +43,27 @@ export const ReviewUpdates = z.object({
 
 export const REVIEW_RULES = `This keeps one person's saved things tidy, without them having to organise anything. Look over their collections and older items, and:
 
-1. Summaries: for any collection whose summary no longer describes what it holds, write a new one: one or two plain sentences about what's in it now and what it's for. Leave out collections whose summary is still right.
+1. Summaries: for any collection whose summary no longer describes what it holds, write a new one: one or two plain sentences about what's in it now and what it's for, naming the standouts where that helps ("The best five so far: …"). Leave out collections whose summary is still right.
 
-2. Suggestions: propose changes to the structure only when they clearly help them find and use things. Each is shown to them with a one-line title and reason, and made only if they approve, so:
-- merge: two or more collections about the same thing ("from" go into "into"; "name" renames the result, or null).
-- rename: a collection whose name no longer fits what it holds.
-- retire: a collection that has gone quiet and served its purpose (a trip that's happened, an event that's passed). Retiring hides it; nothing is deleted.
+2. Changes, as "suggestions". Two kinds:
+
+Small changes, made straight away and logged:
 - move: older unsorted items that clearly belong in an existing collection.
 - new: two or more older unsorted items that share a lasting theme no collection covers.
+
+Big changes, shown to the person and made only if they approve:
+- merge: two or more collections about the same thing ("from" go into "into"; "name" renames the result, or null).
+- split: a collection that has grown into two themes. "items" (from that collection) move to a new collection called "name".
+- rename: a collection whose name no longer fits what it holds.
+- retire: a collection that has gone quiet and served its purpose (a trip that's happened, an event that's passed). Retiring hides it; nothing is deleted.
 - duplicate: the same thing saved more than once ("keep" the fuller one).
 
 Rules:
-- At most five suggestions. None is fine, and usually right.
+- At most five changes in all. None is fine, and usually right.
 - Never repeat a suggestion that's waiting or that they declined, in any wording.
 - Only use ids from this file. Never suggest anything that deletes their words: duplicates keep every comment.
 - Titles say the change plainly, in sentence case: "Merge “Type design” into “Typography”". Reasons say what the evidence shows in a few words: "Both hold font specimens; 3 items each".
 - Plain British English. No emoji.`;
-
-async function queryAll(ds, filter, limit = 500) {
-  const out = [];
-  let cursor;
-  do {
-    const res = await notion().dataSources.query({ data_source_id: ds, filter, start_cursor: cursor, page_size: 100 });
-    out.push(...res.results.filter((p) => !p.in_trash));
-    cursor = res.has_more ? res.next_cursor : undefined;
-  } while (cursor && out.length < limit);
-  return out;
-}
 
 const itemBrief = (p) => ({
   id: norm(p.id),
@@ -151,6 +151,7 @@ function canon(a) {
     case "move": return { type: a.type, items: sorted(a.items), into: norm(a.into) };
     case "new": return { type: a.type, items: sorted(a.items) };
     case "duplicate": return { type: a.type, ids: sorted([a.keep, ...a.remove]) };
+    case "split": return { type: a.type, items: sorted(a.items) };
     default: return { type: a.type, collection: norm(a.collection) };
   }
 }
@@ -163,6 +164,7 @@ function refs(a) {
     case "move": return { collections: [a.into], items: a.items };
     case "new": return { collections: [], items: a.items };
     case "duplicate": return { collections: [], items: [a.keep, ...a.remove] };
+    case "split": return { collections: [a.from], items: a.items };
   }
 }
 
@@ -189,21 +191,27 @@ export async function applyReview(dir, { now = new Date(), max = 5 } = {}) {
     const r = refs(s.action);
     const bad = [...r.collections.filter((x) => !collectionIds.has(norm(x))), ...r.items.filter((x) => !itemIds.has(norm(x)))];
     if (bad.length) { report.push({ ok: false, what: s.title, reason: `unknown ids: ${bad.join(", ")}` }); continue; }
-    if (earlier.some((e) => sameAction(e.action, s.action) && e.status !== SUGGESTION_STATUS.done)) { report.push({ ok: false, what: s.title, reason: "already suggested" }); continue; }
+    if (earlier.some((e) => sameAction(e.action, s.action) && (e.status !== SUGGESTION_STATUS.done || SMALL.has(s.action.type)))) { report.push({ ok: false, what: s.title, reason: "already suggested" }); continue; }
     if (added >= max) { report.push({ ok: false, what: s.title, reason: `more than ${max} at once` }); continue; }
+    const small = SMALL.has(s.action.type);
+    let done = null;
+    if (small) {
+      try { done = await perform(s.action); } catch (e) { report.push({ ok: false, what: s.title, reason: e.message }); continue; }
+    }
+    // Small changes are recorded as done, so they're never suggested again and can be traced.
     const page = await notion().pages.create({
       parent: { data_source_id: suggestions.ds },
       properties: {
         Suggestion: { title: text(s.title, 200) },
-        Status: { select: { name: SUGGESTION_STATUS.waiting } },
+        Status: { select: { name: small ? SUGGESTION_STATUS.done : SUGGESTION_STATUS.waiting } },
         Reason: { rich_text: text(s.reason) },
         Action: { rich_text: text(JSON.stringify(s.action)) },
       },
     });
     added++;
-    earlier.push({ action: s.action, status: SUGGESTION_STATUS.waiting });
-    report.push({ ok: true, what: `Suggested: ${s.title}` });
-    log.push(["Suggested: ", { mention: norm(page.id) }]);
+    earlier.push({ action: s.action, status: small ? SUGGESTION_STATUS.done : SUGGESTION_STATUS.waiting });
+    report.push({ ok: true, what: `${small ? "Done" : "Suggested"}: ${s.title}` });
+    log.push([small ? "Done: " : "Suggested: ", { mention: norm(page.id) }, ...(done ? [` (${done})`] : [])]);
   }
   if (log.length) await logRun(`${sessionLabel(now)} · review`, log).catch((e) => console.warn("Couldn't write the filing log:", e.message));
   return report;
@@ -242,6 +250,11 @@ export async function perform(action) {
       const c = await createCollection({ name: a.name, area: a.area, summary: a.summary });
       for (const id of a.items) await setCollection(norm(id), c.id);
       return `made “${a.name}” with ${a.items.length} items`;
+    }
+    case "split": {
+      const c = await createCollection({ name: a.name, area: a.area, summary: a.summary });
+      for (const id of a.items) await setCollection(norm(id), c.id);
+      return `moved ${a.items.length} items to “${a.name}”`;
     }
     case "duplicate": {
       const keep = norm(a.keep);
