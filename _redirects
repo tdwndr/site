@@ -4,6 +4,9 @@
 /tools/_og/* /404.html 404!
 /tools/ds /404.html 404!
 /tools/ds/* /404.html 404!
+/tools/capture/README.md /404.html 404!
+/tools/capture/description.txt /404.html 404!
+/tools/capture/src/* /404.html 404!
 /tools/run/description.txt /404.html 404!
 # tools:end
 
@@ -13,8 +16,6 @@
 /tools/capture/README.md /404.html 404!
 /tools/capture/BRIEF.md /404.html 404!
 /tools/capture/BATCH.md /404.html 404!
-/tools/capture /404.html 404!
-/tools/capture/ /404.html 404!
 /netlify /404.html 404!
 /netlify/* /404.html 404!
 /node_modules/* /404.html 404!

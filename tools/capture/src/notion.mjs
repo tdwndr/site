@@ -58,6 +58,13 @@ export const ITEM_PROPERTIES = {
   // Which Telegram message it came from, and when to the second (Notion keeps dates to
   // the minute): "1234@1765657080". Ties a comment to its share and a reply to its item.
   "Telegram message": { rich_text: {} },
+  // What filing chose ("Wish list · Personal · Gifts for Sam"), so a change made by hand
+  // in Notion shows up as a correction to learn from.
+  "Filed as": { rich_text: {} },
+  // One line on why it was filed where it was.
+  "Filed because": { rich_text: {} },
+  // When it was last brought back up in the weekly message.
+  Resurfaced: { date: {} },
 };
 
 // The profile: inferences about the person, each with its evidence.
@@ -73,6 +80,23 @@ export const PROFILE_PROPERTIES = {
   "Your correction": { rich_text: {} },
   "First seen": { date: {} },
   "Last seen": { date: {} },
+};
+
+// Changes to the structure (merging, renaming or retiring collections, moving items),
+// suggested by the batch and only made once approved.
+export const SUGGESTIONS = "Suggestions";
+export const SUGGESTION_STATUS = { waiting: "Waiting", approved: "Approved", declined: "Declined", done: "Done", failed: "Couldn’t apply" };
+export const SUGGESTION_PROPERTIES = {
+  Suggestion: { title: {} },
+  Status: { select: { options: [
+    { name: SUGGESTION_STATUS.waiting, color: "yellow" }, { name: SUGGESTION_STATUS.approved, color: "blue" },
+    { name: SUGGESTION_STATUS.declined, color: "gray" }, { name: SUGGESTION_STATUS.done, color: "green" },
+    { name: SUGGESTION_STATUS.failed, color: "red" },
+  ] } },
+  Reason: { rich_text: {} },
+  // The change itself, as the code applies it. Not for editing.
+  Action: { rich_text: {} },
+  Asked: { date: {} },
 };
 
 // Added separately, so a workspace that refuses one of them still gets everything else.
@@ -161,7 +185,8 @@ export async function ensureDatabases() {
   const profile = await ensureOne(found[PROFILE], PROFILE, PROFILE_PROPERTIES, notes);
   // One-way, so items don't grow a "Profile" property.
   await addOptional(profile, PROFILE, { Evidence: { relation: { data_source_id: items.ds, single_property: {} } } }, notes);
-  dbs = { items, collections, profile, notes };
+  const suggestions = await ensureOne(found[SUGGESTIONS], SUGGESTIONS, SUGGESTION_PROPERTIES, notes);
+  dbs = { items, collections, profile, suggestions, notes };
   return dbs;
 }
 
@@ -377,6 +402,7 @@ export async function fileEntry(pageId, f, { link = null, cover = null, place = 
     Summary: { rich_text: text(f.summary) },
     Why: { rich_text: f.why ? text(f.why) : [] },
     ...(items.properties["Why (guess)"] ? { "Why (guess)": { rich_text: f.guess && !f.why ? text(f.guess) : [] } } : {}),
+    ...(items.properties["Filed because"] ? { "Filed because": { rich_text: f.filedBecause ? text(f.filedBecause) : [] } } : {}),
     Tags: { multi_select: [...new Set((f.tags ?? []).map((t) => t.toLowerCase().replace(/,/g, " ").trim()).filter(Boolean))].slice(0, 6).map((name) => ({ name })) },
     // An offer's end date goes on the calendar too, so it isn't missed.
     Due: { date: due ? { start: due } : null },
@@ -402,7 +428,7 @@ export async function fileEntry(pageId, f, { link = null, cover = null, place = 
 // For batch filing: everything that doesn't need Claude, done as soon as an item is
 // saved. The link's title and preview image, a map pin, and the page's text, kept so
 // the batch can file it later without fetching the page again.
-export async function prepareEntry(pageId, { title = null, link = null, cover = null, place = null, details = [] } = {}) {
+export async function prepareEntry(pageId, { title = null, category = null, link = null, cover = null, place = null, details = [] } = {}) {
   const n = notion();
   const { items } = await ensureDatabases();
   await n.pages.update({
@@ -410,6 +436,8 @@ export async function prepareEntry(pageId, { title = null, link = null, cover = 
     properties: {
       Status: { select: { name: STATUS.toFile } },
       ...(title ? { Name: { title: text(title, 200) } } : {}),
+      // A first guess from the page or file type; the batch decides for real.
+      ...(category ? { Category: { select: { name: category } } } : {}),
       ...(link ? { Link: { url: link } } : {}),
       ...(place && items.properties.Place ? { Place: { place } } : {}),
     },
@@ -607,6 +635,11 @@ const summaryOf = (p) => ({
   id: p.id.replace(/-/g, ""),
   url: p.url,
   title: plain(p.properties.Name),
+  link: p.properties.Link?.url ?? null,
+  source: plain(p.properties.Source) || null,
+  tags: (p.properties.Tags?.multi_select ?? []).map((t) => t.name),
+  sent: p.properties.Sent?.date?.start ?? null,
+  resurfaced: p.properties.Resurfaced?.date?.start?.slice(0, 10) ?? null,
   category: p.properties.Category?.select?.name ?? null,
   status: p.properties.Status?.select?.name ?? null,
   offer: plain(p.properties.Offer) || null,
@@ -675,4 +708,165 @@ export async function writeBriefing(subtitle, children) {
       },
     }],
   });
+}
+
+// ---------- duplicates ----------
+
+// An item already saved with this link, if any.
+export async function findByLink(url) {
+  const { items } = await ensureDatabases();
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { property: "Link", url: { equals: url } },
+    sorts: [{ timestamp: "created_time", direction: "ascending" }],
+    page_size: 5,
+  });
+  const p = res.results.find((x) => !x.in_trash);
+  return p ? { id: p.id.replace(/-/g, ""), url: p.url, status: p.properties.Status?.select?.name ?? null } : null;
+}
+
+// The same link sent again: noted on the item that has it, which becomes the one a
+// comment or reply to the new message finds. Something marked done comes back.
+export async function noteResent(pageId, { sentAt, text: words = null, telegram = null, reopen = false }) {
+  const n = notion();
+  const { items } = await ensureDatabases();
+  await n.blocks.children.append({ block_id: pageId, children: [para(`Sent again ${sessionLabel(sentAt)}${words ? `: ${words}` : ""}`)] });
+  const properties = {
+    ...(telegram && items.properties["Telegram message"] ? { "Telegram message": { rich_text: text(telegram) } } : {}),
+    ...(reopen ? { Status: { select: { name: STATUS.inbox } } } : {}),
+  };
+  if (Object.keys(properties).length) await n.pages.update({ page_id: pageId, properties });
+}
+
+// ---------- corrections ----------
+
+const FILED_AS_SEP = " · ";
+export const filedAs = ({ category, area, collection }) => [category, area, collection ?? "No collection"].join(FILED_AS_SEP);
+const parseFiledAs = (s) => {
+  const [category, area, collection] = s.split(FILED_AS_SEP);
+  return { category: category || null, area: area || null, collection: collection && collection !== "No collection" ? collection : null };
+};
+
+export async function recordFiledAs(pageId, what) {
+  const { items } = await ensureDatabases();
+  if (!items.properties["Filed as"]) return;
+  await notion().pages.update({ page_id: pageId, properties: { "Filed as": { rich_text: text(filedAs(what)) } } });
+}
+
+async function queryAllItems(filter, limit = 300) {
+  const { items } = await ensureDatabases();
+  const out = [];
+  let cursor;
+  do {
+    const res = await notion().dataSources.query({ data_source_id: items.ds, filter, sorts: [{ timestamp: "created_time", direction: "descending" }], start_cursor: cursor, page_size: 100 });
+    out.push(...res.results.filter((p) => !p.in_trash));
+    cursor = res.has_more ? res.next_cursor : undefined;
+  } while (cursor && out.length < limit);
+  return out;
+}
+
+const collectionNames = async () => new Map((await listCollectionsAll()).map((c) => [c.id, c.name]));
+async function listCollectionsAll() {
+  const { collections } = await ensureDatabases();
+  const res = await notion().dataSources.query({ data_source_id: collections.ds, page_size: 100 });
+  return res.results.filter((p) => !p.in_trash).map((p) => ({ id: p.id.replace(/-/g, ""), name: plain(p.properties.Name) }));
+}
+
+const nowFiled = (p, names) => ({
+  category: p.properties.Category?.select?.name ?? null,
+  area: p.properties.Area?.select?.name ?? null,
+  collection: (p.properties.Collection?.relation ?? []).map((r) => names.get(r.id.replace(/-/g, ""))).filter(Boolean)[0] ?? null,
+});
+
+// Items the person refiled by hand: what filing chose, and what they changed it to.
+// Newest first. These are lessons for the next filing.
+export async function corrections(limit = 40) {
+  const { items } = await ensureDatabases();
+  if (!items.properties["Filed as"]) return [];
+  const pages = await queryAllItems({ property: "Filed as", rich_text: { is_not_empty: true } });
+  const names = await collectionNames();
+  const out = [];
+  for (const p of pages) {
+    const was = parseFiledAs(plain(p.properties["Filed as"]));
+    const now = nowFiled(p, names);
+    const changed = ["category", "area", "collection"].filter((k) => (was[k] ?? null) !== (now[k] ?? null));
+    if (!changed.length) continue;
+    out.push({ id: p.id.replace(/-/g, ""), title: plain(p.properties.Name), source: plain(p.properties.Source) || null, link: p.properties.Link?.url ?? null, filedAs: was, changedTo: now, changed });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+// Filed items saved before "Filed as" existed get it now, so later changes count.
+export async function backfillFiledAs(limit = 300) {
+  const { items } = await ensureDatabases();
+  if (!items.properties["Filed as"]) return 0;
+  const pages = await queryAllItems({ and: [
+    { property: "Filed as", rich_text: { is_empty: true } },
+    { or: [{ property: "Status", select: { equals: STATUS.inbox } }, { property: "Status", select: { equals: STATUS.done } }] },
+  ] }, limit);
+  const names = await collectionNames();
+  for (const p of pages) await recordFiledAs(p.id.replace(/-/g, ""), nowFiled(p, names));
+  return pages.length;
+}
+
+// ---------- resurfacing ----------
+
+// Filed items, not done, saved before `beforeIso`: candidates to bring back up.
+export async function olderItems(beforeIso, limit = 200) {
+  const pages = await queryAllItems({ and: [
+    { property: "Status", select: { equals: STATUS.inbox } },
+    { timestamp: "created_time", created_time: { before: beforeIso } },
+  ] }, limit);
+  return pages.map((p) => ({ ...summaryOf(p), summary: plain(p.properties.Summary) || null }));
+}
+
+export const markResurfaced = (pageId, isoDate) => notion().pages.update({ page_id: pageId, properties: { Resurfaced: { date: { start: isoDate } } } });
+
+// ---------- search ----------
+
+// Items whose name, summary, comment, reasons, message or source contain any of the
+// words, or that carry one of them as a tag. Ranking is left to the caller.
+export async function findItems(words, { category = null, limit = 100 } = {}) {
+  const { items } = await ensureDatabases();
+  const p = items.properties;
+  const textProps = ["Summary", "Comment", "Why", "Why (guess)", "Message", "Source", "Filed because"].filter((x) => p[x]);
+  // Notion refuses a tag that doesn't exist, so only ask for tags it has: "font"
+  // finds the tag "fonts".
+  const tagNames = words.length ? ((await notion().dataSources.retrieve({ data_source_id: items.ds })).properties.Tags?.multi_select?.options ?? []).map((o) => o.name) : [];
+  const any = words.flatMap((w) => [
+    { property: "Name", title: { contains: w } },
+    ...textProps.map((x) => ({ property: x, rich_text: { contains: w } })),
+    ...tagNames.filter((t) => t.toLowerCase().includes(w.toLowerCase())).slice(0, 5).map((t) => ({ property: "Tags", multi_select: { contains: t } })),
+  ]);
+  const parts = [{ property: "Status", select: { does_not_equal: STATUS.filing } }];
+  if (any.length) parts.push({ or: any.slice(0, 100) });
+  if (category) parts.push({ property: "Category", select: { equals: category } });
+  const res = await notion().dataSources.query({
+    data_source_id: items.ds,
+    filter: { and: parts },
+    sorts: [{ timestamp: "created_time", direction: "descending" }],
+    page_size: limit,
+  });
+  return res.results.filter((x) => !x.in_trash).map((x) => ({
+    ...summaryOf(x),
+    summary: plain(x.properties.Summary) || null,
+    comment: plain(x.properties.Comment) || null,
+    why: plain(x.properties.Why) || null,
+    message: plain(x.properties.Message) || null,
+  }));
+}
+
+export async function findCollections(words) {
+  if (!words.length) return [];
+  const { collections } = await ensureDatabases();
+  const res = await notion().dataSources.query({
+    data_source_id: collections.ds,
+    filter: { and: [
+      { property: "Status", select: { does_not_equal: COLLECTION_STATUS.retired } },
+      { or: words.flatMap((w) => [{ property: "Name", title: { contains: w } }, { property: "Summary", rich_text: { contains: w } }]) },
+    ] },
+    page_size: 20,
+  });
+  return res.results.filter((x) => !x.in_trash).map((x) => ({ id: x.id.replace(/-/g, ""), url: x.url, name: plain(x.properties.Name), summary: plain(x.properties.Summary) }));
 }

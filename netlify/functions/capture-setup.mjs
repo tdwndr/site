@@ -2,11 +2,11 @@
 // the settings, creates the Items and Collections databases and their views in Notion,
 // connects the Telegram bot, and looks again for missing preview images. Safe to run again.
 import { config as settings, env, isSecret, webhookSecret } from "../../tools/capture/src/config.mjs";
-import { databaseUrl, ensureDatabases } from "../../tools/capture/src/notion.mjs";
+import { backfillFiledAs, databaseUrl, ensureDatabases } from "../../tools/capture/src/notion.mjs";
 import { ensureViews } from "../../tools/capture/src/views.mjs";
 import { tg } from "../../tools/capture/src/telegram.mjs";
 import { fillMissingCovers } from "../../tools/capture/src/filing.mjs";
-import { refreshBriefing } from "../../tools/capture/src/digest.mjs";
+import { refreshBriefing, sendNudges, sendWeekly } from "../../tools/capture/src/digest.mjs";
 
 const esc = (s = "") => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -20,10 +20,29 @@ function page(rows, ok) {
   { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 
+// "&try=weekly" or "&try=nudge" sends that message now, to check it works. A test
+// weekly message doesn't count as having mentioned anything.
+async function tryMessage(which) {
+  const ok = (text) => new Response(text, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  try {
+    if (which === "weekly") return ok((await sendWeekly(new Date(), { test: true })) ? "Sent this week’s message to Telegram." : "Nothing to say this week, so nothing was sent.");
+    if (which === "nudge") {
+      await refreshBriefing();
+      const n = await sendNudges();
+      return ok(n ? `Sent a nudge about ${n} item${n === 1 ? "" : "s"}, and updated the briefing.` : "Nothing is on offer or due soon that hasn’t been mentioned, so nothing was sent. The briefing was updated.");
+    }
+    return ok("Use try=weekly or try=nudge.");
+  } catch (e) {
+    return new Response(`Couldn’t send it: ${e.message}`, { status: 500 });
+  }
+}
+
 export default async (req) => {
   let allowed = false;
-  try { allowed = isSecret(new URL(req.url).searchParams.get("key")); } catch { /* CAPTURE_SECRET missing */ }
+  const params = new URL(req.url).searchParams;
+  try { allowed = isSecret(params.get("key")); } catch { /* CAPTURE_SECRET missing */ }
   if (!allowed) return new Response("Add ?key= followed by your CAPTURE_SECRET to the address.", { status: 401 });
+  if (params.get("try")) return tryMessage(params.get("try"));
 
   const rows = [];
   if (settings.filing === "batch") {
@@ -41,10 +60,12 @@ export default async (req) => {
       const link = await databaseUrl();
       notionOk = true;
       const { notes } = await ensureDatabases();
-      rows.push([true, "Notion", `Items and Collections are ready: <a href="${esc(link)}">open Items in Notion</a>.${notes.length ? `<br>${notes.map(esc).join("<br>")}` : ""}`]);
+      rows.push([true, "Notion", `Items, Collections, Profile and Suggestions are ready: <a href="${esc(link)}">open Items in Notion</a>.${notes.length ? `<br>${notes.map(esc).join("<br>")}` : ""}`]);
       views = await ensureViews().catch((e) => [[false, "Views", e.message]]);
       // Preview images missed earlier, found again. Nice to have, like the views.
       const covers = await fillMissingCovers({ budgetMs: 12_000 }).catch(() => null);
+      // Items filed before corrections were tracked get a record of how they were filed.
+      await backfillFiledAs().catch(() => 0);
       const briefed = await refreshBriefing().then(() => true, (e) => e.message);
       views.push([briefed === true, "Briefing", briefed === true ? "At the top of your page." : esc(briefed)]);
       if (covers?.added) views.push([true, "Covers", `Found ${covers.added} preview image${covers.added === 1 ? "" : "s"} that were missing.`]);
@@ -61,7 +82,7 @@ export default async (req) => {
     try {
       if (!origin.startsWith("https://")) throw new Error("Telegram needs an https address, so run set-up on your live site or a deploy preview");
       await tg("setWebhook", { url: `${origin}/tools/capture/telegram`, secret_token: webhookSecret(), allowed_updates: ["message", "callback_query"], max_connections: 10 });
-      await tg("setMyCommands", { commands: [{ command: "help", description: "How it works" }] });
+      await tg("setMyCommands", { commands: [{ command: "find", description: "Find something you saved" }, { command: "help", description: "How it works" }] });
       const bot = await tg("getMe");
       botOk = true;
       rows.push([true, "Telegram bot", `Connected <a href="https://t.me/${esc(bot.username)}">@${esc(bot.username)}</a> to <code>${esc(origin)}</code>.`]);

@@ -1,0 +1,260 @@
+// Search from Telegram, duplicates, corrections, suggestions, resurfacing, quick
+// sorting and reading sites that turn the bot away.
+import { test, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fakeServices, fakeFiling, fakeLink } from "./helpers.mjs";
+import { webhookSecret } from "../src/config.mjs";
+import { createCollection, createEntry, corrections, ensureDatabases, fileEntry, ITEMS, COLLECTIONS, SUGGESTIONS, setCollection, STATUS, SUGGESTION_STATUS, recordFiledAs } from "../src/notion.mjs";
+import { quickKind, setFilingDepsForTests } from "../src/filing.mjs";
+import { parseQuery, searchQuery } from "../src/search.mjs";
+import { applyApproved, applyReview, likelyDuplicates, listReview } from "../src/suggest.mjs";
+import { pickResurface, sendWeekly } from "../src/digest.mjs";
+import { fetchLink, looksBlocked, titleFromAddress } from "../src/link.mjs";
+import { buildContent } from "../src/ai.mjs";
+import telegram from "../../../netlify/functions/capture-telegram.mjs";
+
+let fakes, dir;
+const pending = [];
+const context = { waitUntil: (p) => pending.push(p) };
+const settle = async () => { while (pending.length) await pending.shift(); };
+let updateId = 1;
+const hook = (update) => telegram(new Request("https://example.test/tools/capture/telegram", {
+  method: "POST", headers: { "x-telegram-bot-api-secret-token": webhookSecret() },
+  body: JSON.stringify({ update_id: updateId++, ...update }),
+}), context);
+const msg = (fields) => ({ message: { message_id: updateId * 10, date: Math.floor(Date.now() / 1000), chat: { id: 42 }, from: { id: 42 }, ...fields } });
+const sends = () => fakes.telegram.filter((c) => c.method === "sendMessage");
+const ds = (title) => [...fakes.notion.dataSources.values()].find((d) => d.title === title);
+const inDs = (title) => [...fakes.notion.pages.values()].filter((p) => !p.in_trash && p.parent.data_source_id === ds(title).id);
+const prop = (p, name) => {
+  const v = p.properties[name];
+  return v?.title?.[0]?.text.content ?? v?.rich_text?.[0]?.text.content ?? v?.select?.name ?? v?.url ?? v?.relation?.map((r) => r.id);
+};
+const base = { kind: "read", area: "personal", collection: { choice: "none", id: null, name: null, summary: null }, alsoBelong: [], summary: "s", why: null, guess: null, tags: [], due: null, offer: null, nextStep: null, receipt: null, place: null, event: null, product: null, keyText: null, filedBecause: null };
+async function item(title, f = {}, extra = {}) {
+  const e = await createEntry({ title, text: extra.text ?? title, url: extra.url ?? null, sentAt: extra.sentAt ?? new Date(), session: "s", source: extra.source ?? null });
+  await fileEntry(e.id, { ...base, title, ...f });
+  return e;
+}
+
+before(async () => {
+  fakes = fakeServices();
+  setFilingDepsForTests({ fileItem: fakeFiling(), fetchLink: fakeLink });
+  dir = await mkdtemp(path.join(tmpdir(), "capture-extras-"));
+  await ensureDatabases();
+});
+after(() => fakes.restore());
+beforeEach(() => { fakes.telegram.length = 0; });
+
+// ---------- search ----------
+
+test("a question mark or /find searches, rather than saving", () => {
+  assert.equal(searchQuery("?font"), "font");
+  assert.equal(searchQuery("/find lamp sophie"), "lamp sophie");
+  assert.equal(searchQuery("/find@capture_bot lamp"), "lamp");
+  assert.equal(searchQuery("/find"), "");
+  assert.equal(searchQuery("Nice font"), null);
+  assert.equal(searchQuery("For me or present?"), null, "a comment ending in a question mark is still a comment");
+  assert.deepEqual(parseQuery("what was that recipe with miso?"), { words: ["miso"], category: "Recipes" });
+  assert.deepEqual(parseQuery("the lamp for Sophie"), { words: ["lamp", "sophie"], category: null });
+});
+
+test("search finds things by their name, tags and the person's own words, best match first", async () => {
+  await item("Teal desk lamp", { kind: "wishlist", tags: ["lighting"] }, { source: "lamps.example" });
+  await item("Brass floor lamp", { kind: "wishlist", tags: ["lighting"], why: "Present for Sophie" });
+  await item("Miso aubergine", { kind: "recipe" });
+  await item("Nothing related", {});
+  const before = inDs(ITEMS).length;
+
+  await hook(msg({ text: "?lamp sophie" }));
+  const reply = sends().at(-1).body.text;
+  assert.match(reply, /^• <a href="[^"]+">Brass floor lamp<\/a> \(Wish list, /, "matching every word comes first");
+  assert.match(reply, /Teal desk lamp/);
+  assert.doesNotMatch(reply, /Miso|Nothing related/);
+  assert.equal(inDs(ITEMS).length, before, "a search isn't saved");
+
+  await hook(msg({ text: "/find recipes" }));
+  assert.match(sends().at(-1).body.text, /Miso aubergine/);
+  await hook(msg({ text: "?zebra crossing" }));
+  assert.equal(sends().at(-1).body.text, "Nothing saved matches “zebra crossing”.");
+  await hook(msg({ text: "/find" }));
+  assert.match(sends().at(-1).body.text, /Add some words to search for/);
+});
+
+// ---------- duplicates ----------
+
+test("a link sent again is noted on the item that has it, not saved twice", async () => {
+  await hook(msg({ text: "https://shop.example/boots?utm_source=ig" }));
+  await settle();
+  const count = inDs(ITEMS).length;
+  const again = msg({ text: "https://shop.example/boots" });
+  await hook(again);
+  await settle();
+  assert.equal(inDs(ITEMS).length, count);
+  const boots = inDs(ITEMS).find((p) => prop(p, "Link") === "https://shop.example/boots");
+  assert.match(fakes.notion.blocks.get(boots.id).at(-1).paragraph.rich_text[0].text.content, /^Sent again /);
+  assert.match(prop(boots, "Telegram message"), new RegExp(`^${again.message.message_id}@`), "a reply to the new message finds it");
+  assert.equal(fakes.telegram.filter((c) => c.method === "setMessageReaction").length, 2);
+});
+
+// ---------- corrections ----------
+
+test("changes made by hand in Notion become corrections that filing learns from", async () => {
+  const e = await item("Running backpack", { kind: "wishlist" }, { source: "stoltrunning.com" });
+  await recordFiledAs(e.id, { category: "Wish list", area: "Personal", collection: null });
+  const quiet = await item("Unchanged", {});
+  await recordFiledAs(quiet.id, { category: "Read later", area: "Personal", collection: null });
+  // The person moves it to Work, into a collection.
+  const kit = await createCollection({ name: "Commute kit", area: "work", summary: "" });
+  fakes.notion.pages.get(e.id).properties.Area = { select: { name: "Work" } };
+  await setCollection(e.id, kit.id);
+
+  const found = await corrections();
+  assert.equal(found.length, 1);
+  assert.deepEqual(found[0].changed, ["area", "collection"]);
+  assert.deepEqual(found[0].changedTo, { category: "Wish list", area: "Work", collection: "Commute kit" });
+  const text = buildContent({ item: { source: "telegram", input: { text: "bag" } }, page: null, file: null, today: { iso: "2026-12-13", weekday: "Sunday" }, context: { corrections: found } }).at(-1).text;
+  assert.match(text, /Corrections they made by hand[^\n]*\n- Running backpack \(stoltrunning\.com\): filed as Wish list, Personal, no collection; they changed it to Wish list, Work, Commute kit/);
+});
+
+test("filing records what it chose, and why", async () => {
+  await hook(msg({ text: "for the lisbon trip https://hotel.example/lisbon" }));
+  await settle();
+  const hotel = inDs(ITEMS).find((p) => prop(p, "Link") === "https://hotel.example/lisbon");
+  assert.equal(prop(hotel, "Filed as"), "Read later · Personal · Lisbon trip");
+  assert.equal(prop(hotel, "Filed because"), "Mentions Lisbon");
+});
+
+// ---------- suggestions ----------
+
+test("the review suggests changes, never twice, and only with real ids", async () => {
+  const type = await createCollection({ name: "Type design", area: "personal", summary: "Fonts." });
+  const typo = await createCollection({ name: "Typography", area: "personal", summary: "Fonts and lettering." });
+  const old = new Date(Date.now() - 10 * 864e5);
+  const a = await item("Grotesk specimen", {}, { sentAt: old });
+  const b = await item("Serif specimen", {}, { sentAt: old });
+  await setCollection(a.id, type.id);
+  await setCollection(b.id, typo.id);
+  const data = await listReview(dir);
+  assert.ok(data.collections.some((c) => c.name === "Type design" && c.items[0].title === "Grotesk specimen"));
+  assert.match(data.rules, /At most five suggestions/);
+
+  const merge = { type: "merge", from: [type.id], into: typo.id, name: null };
+  await writeFile(path.join(dir, "review-updates.json"), JSON.stringify({
+    summaries: [{ collection: typo.id, summary: "Type specimens and lettering." }],
+    suggestions: [
+      { title: "Merge “Type design” into “Typography”", reason: "Both hold font specimens", action: merge },
+      { title: "Merge them again", reason: "Same", action: { ...merge, name: "Type" } },
+      { title: "Retire something made up", reason: "x", action: { type: "retire", collection: "f".repeat(32) } },
+    ],
+  }));
+  const report = await applyReview(dir);
+  assert.deepEqual(report.map((r) => r.ok), [true, true, false, false]);
+  assert.match(report[2].reason, /already suggested/);
+  assert.match(report[3].reason, /unknown ids/);
+  assert.equal(prop(fakes.notion.pages.get(typo.id), "Summary"), "Type specimens and lettering.");
+  const [s] = inDs(SUGGESTIONS);
+  assert.equal(prop(s, "Status"), SUGGESTION_STATUS.waiting);
+});
+
+test("Sunday's message asks about suggestions, and one tap makes the change", async () => {
+  assert.equal(await sendWeekly(new Date()), true);
+  const last = sends().at(-1).body;
+  assert.match(last.text, /<b>Suggested tidying<\/b>\n1\. Merge “Type design” into “Typography”\. <i>Both hold font specimens<\/i>/);
+  const [row] = last.reply_markup.inline_keyboard;
+  assert.deepEqual(row.map((x) => x.text), ["1: Do it", "1: No thanks"]);
+  const [s] = inDs(SUGGESTIONS);
+  assert.ok(fakes.notion.pages.get(s.id).properties.Asked?.date?.start, "marked as asked");
+
+  await hook({ callback_query: { id: "q1", from: { id: 42 }, data: row[0].callback_data, message: { message_id: 5, chat: { id: 42 }, reply_markup: last.reply_markup } } });
+  assert.equal(prop(fakes.notion.pages.get(s.id), "Status"), SUGGESTION_STATUS.done);
+  const cols = inDs(COLLECTIONS);
+  assert.equal(prop(cols.find((c) => prop(c, "Name") === "Type design"), "Status"), "Retired");
+  const typo = cols.find((c) => prop(c, "Name") === "Typography");
+  const grotesk = inDs(ITEMS).find((p) => prop(p, "Name") === "Grotesk specimen");
+  assert.deepEqual(prop(grotesk, "Collection"), [typo.id]);
+  assert.deepEqual(fakes.telegram.find((c) => c.method === "editMessageReplyMarkup").body.reply_markup.inline_keyboard, [], "its buttons go");
+  assert.match(fakes.telegram.find((c) => c.method === "answerCallbackQuery").body.text, /^Done: moved 1 item/);
+});
+
+test("a suggestion approved in Notion is made by the sweep; duplicates keep every comment", async () => {
+  const keep = await item("Linen shirt", {});
+  const dupe = await item("Linen shirt", {});
+  fakes.notion.pages.get(dupe.id).properties.Comment = { rich_text: [{ type: "text", text: { content: "in blue" } }] };
+  const { suggestions } = await ensureDatabases();
+  await fetch("https://api.notion.com/v1/pages", { method: "POST", body: JSON.stringify({
+    parent: { data_source_id: suggestions.ds },
+    properties: {
+      Suggestion: { title: [{ type: "text", text: { content: "Remove a duplicate" } }] },
+      Status: { select: { name: SUGGESTION_STATUS.approved } },
+      Action: { rich_text: [{ type: "text", text: { content: JSON.stringify({ type: "duplicate", keep: keep.id, remove: [dupe.id] }) } }] },
+    },
+  }) });
+  assert.equal(await applyApproved(), 1);
+  assert.ok(fakes.notion.pages.get(dupe.id).in_trash);
+  assert.equal(prop(fakes.notion.pages.get(keep.id), "Comment"), "in blue");
+  assert.equal(await applyApproved(), 0, "done once");
+  assert.deepEqual(likelyDuplicates([{ id: "1", title: "Same title here", link: "https://a.example/x" }, { id: "2", title: "Other", link: "https://www.a.example/x/" }, { id: "3", title: "Third" }]), [["1", "2"]]);
+});
+
+// ---------- resurfacing ----------
+
+test("older things come back up, related ones first, and not again for months", () => {
+  const today = "2026-12-14";
+  const older = [
+    { id: "a", title: "Old essay", category: "Read later", tags: ["running"] },
+    { id: "b", title: "Old receipt", category: "Receipts", tags: ["running"] },
+    { id: "c", title: "Recent mention", category: "Ideas", tags: ["running"], resurfaced: "2026-11-01" },
+    { id: "d", title: "Unrelated", category: "Watch", tags: [] },
+  ];
+  const picked = pickResurface(older, { recentTags: ["running"], today, n: 2 });
+  assert.deepEqual(picked.map((i) => i.id), ["a", "d"]);
+});
+
+// ---------- quick sorting ----------
+
+test("items are sorted roughly before the batch, from clear signs only", () => {
+  assert.equal(quickKind({ url: "https://youtu.be/abc" }), "watch");
+  assert.equal(quickKind({ url: "https://open.spotify.com/episode/1" }), "listen");
+  assert.equal(quickKind({ page: { url: "https://shop.example/x", jsonLd: '{"@type":"Product"}' } }), "wishlist");
+  assert.equal(quickKind({ page: { url: "https://food.example/x", jsonLd: '{"@type": "Recipe"}' } }), "recipe");
+  assert.equal(quickKind({ url: "https://www.google.com/maps/place/x/@51.5,-0.1,17z" }), "place");
+  assert.equal(quickKind({ page: { url: "https://blog.example/post", title: "Hello" } }), null);
+});
+
+// ---------- sites that turn the bot away ----------
+
+const html = (title) => new Response(`<html><head><title>${title}</title><meta property="og:image" content="https://img.example/x.jpg"></head><body><p>Body</p></body></html>`, { headers: { "content-type": "text/html" } });
+
+test("a site that refuses the bot is read as a link preview, then from the archive, then from the address", async () => {
+  assert.equal(titleFromAddress("https://stoltrunning.com/product/alpha-running-backpack/"), "Alpha running backpack");
+  assert.equal(titleFromAddress("https://example.com/"), null);
+  assert.ok(looksBlocked({ title: "Just a moment..." }));
+  assert.ok(!looksBlocked({ title: "Alpha backpack" }));
+
+  const seen = [];
+  const previewOk = async (url, init) => {
+    seen.push(init.headers["user-agent"].split("/")[0]);
+    return /facebookexternalhit/.test(init.headers["user-agent"]) ? html("Alpha backpack") : new Response("no", { status: 403 });
+  };
+  const viaPreview = await fetchLink("https://shop.example/alpha", { fetchImpl: previewOk });
+  assert.equal(viaPreview.title, "Alpha backpack");
+  assert.equal(viaPreview.via, "preview");
+
+  const archiveOk = async (url) => {
+    if (url.startsWith("https://archive.org/wayback/available")) return Response.json({ archived_snapshots: { closest: { available: true, timestamp: "20261101120000" } } });
+    if (url.startsWith("https://web.archive.org/web/20261101120000id_/")) return html("Alpha backpack (archived)");
+    return html("Just a moment...");
+  };
+  const archived = await fetchLink("https://shop.example/alpha", { fetchImpl: archiveOk });
+  assert.equal(archived.archived, "2026-11-01");
+  assert.equal(archived.url, "https://shop.example/alpha");
+
+  const nothing = await fetchLink("https://shop.example/product/alpha-running-backpack", { fetchImpl: async () => new Response("no", { status: 403 }) });
+  assert.equal(nothing.title, "Alpha running backpack");
+  assert.equal(nothing.titleFromAddress, true);
+  assert.match(nothing.error, /403/);
+});

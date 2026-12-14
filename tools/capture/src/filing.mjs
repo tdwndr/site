@@ -5,12 +5,12 @@
 import { fileItem as realFileItem } from "./ai.mjs";
 import { cleanUrl, coordsFromUrl, extractUrls, fetchLink as realFetchLink, rawUrls } from "./link.mjs";
 import {
-  addComment, createCollection, createEntry, fileEntry, hasMedia, itemsFromMessages, linkSiblings, linksWithoutCover,
+  addComment, corrections, createCollection, createEntry, fileEntry, findByLink, hasMedia, itemsFromMessages, linkSiblings, linksWithoutCover, noteResent, recordFiledAs,
   listCollections, markFailed, prepareEntry, readEntry, sessionFor, sessionItems, setCollection, setCover, STATUS,
   telegramRef, trash, unfinished, unsortedItems, updateCollection, upload, uploadBlock,
 } from "./notion.mjs";
 import { collectionGallery as realCollectionGallery } from "./views.mjs";
-import { config, sessionLabel } from "./config.mjs";
+import { AREAS, config, KIND_LABELS, sessionLabel } from "./config.mjs";
 
 let deps = {
   fileItem: realFileItem,
@@ -75,10 +75,18 @@ export async function save({ text = "", file = null, location = null, from = nul
   }
   const session = await sessionFor(sentAt).catch((e) => { console.warn("Session lookup failed", e.message); return sessionLabel(sentAt); });
   const entries = [];
+  const telegram = messageId ? telegramRef(messageId, sentAt) : null;
   // A few at a time: Notion allows about three requests a second.
   for (let i = 0; i < parts.length; i += 3) {
     entries.push(...(await Promise.all(parts.slice(i, i + 3).map(async (p) => {
-      const page = await createEntry({ title: working(p.text, p.url, file), text: p.text, url: p.url, fileBlock, from, sentAt, session, telegram: messageId ? telegramRef(messageId, sentAt) : null, source: sourceFor({ url: p.url, file, location, from }) });
+      // The same link sent again is noted on the item that has it, not saved twice.
+      const before = p.url && !file ? await best(findByLink(p.url), "Duplicate check") : null;
+      if (before) {
+        const words = p.text && p.text !== p.url ? p.text : null;
+        await noteResent(before.id, { sentAt, text: words, telegram, reopen: before.status === STATUS.done });
+        return { id: before.id, url: before.url, duplicate: true, session, input: { text: p.text || null, url: p.url } };
+      }
+      const page = await createEntry({ title: working(p.text, p.url, file), text: p.text, url: p.url, fileBlock, from, sentAt, session, telegram, source: sourceFor({ url: p.url, file, location, from }) });
       return { ...page, session, place, input: { text: p.text || null, url: p.url, forwardedFrom: from, sent: sessionLabel(sentAt) }, file };
     }))));
   }
@@ -87,7 +95,8 @@ export async function save({ text = "", file = null, location = null, from = nul
 
 // Links entries that came in one share, and returns what else was sent in the same
 // session, which filing gets as loose context (it's often unrelated).
-export async function connectSession(entries) {
+export async function connectSession(all) {
+  const entries = all.filter((e) => !e.duplicate);
   if (!entries.length) return [];
   if (entries.length > 1) await best(linkSiblings(entries.map((e) => e.id)), "Linking a share");
   return await best(sessionItems(entries[0].session, { exclude: entries.map((e) => e.id) }), "Session lookup") ?? [];
@@ -189,6 +198,39 @@ async function placeInCollection(entry, filed, collections, { page, file, cover 
   });
 }
 
+const filedWhat = (filed, collection) => ({ category: KIND_LABELS[filed.kind] ?? KIND_LABELS.note, area: AREAS[filed.area] ?? AREAS.personal, collection: collection?.name ?? null });
+
+// A first guess at the kind of thing, from the page's own structured data, its site or
+// the file type, so an item looks sorted before the batch files it properly. Null when
+// there's no clear sign.
+const JSONLD_KINDS = [
+  [/"@type"\s*:\s*"Recipe"/, "recipe"], [/"@type"\s*:\s*"(Product|ProductGroup)"/, "wishlist"],
+  [/"@type"\s*:\s*"(\w*Event)"/, "event"], [/"@type"\s*:\s*"(Restaurant|FoodEstablishment|LocalBusiness|Hotel|BarOrPub|CafeOrCoffeeShop|TouristAttraction)"/, "place"],
+  [/"@type"\s*:\s*"(VideoObject|Movie|TVSeries)"/, "watch"], [/"@type"\s*:\s*"(PodcastEpisode|PodcastSeries|MusicAlbum|MusicRecording)"/, "listen"],
+  [/"@type"\s*:\s*"(NewsArticle|Article|BlogPosting|Report)"/, "read"],
+];
+const HOST_KINDS = [
+  [/(^|\.)(youtube\.com|youtu\.be|vimeo\.com|netflix\.com|tiktok\.com)$/, "watch"],
+  [/(^|\.)(spotify\.com|podcasts\.apple\.com|music\.apple\.com|soundcloud\.com|bandcamp\.com|overcast\.fm|pca\.st)$/, "listen"],
+  [/(^|\.)(substack\.com|medium\.com|nytimes\.com|theguardian\.com|bbc\.co\.uk|ft\.com|newyorker\.com|theatlantic\.com)$/, "read"],
+  [/(^|\.)(maps\.apple\.com|opentable\.co\.uk|opentable\.com|resy\.com)$/, "place"],
+  [/(^|\.)(eventbrite\.co\.uk|eventbrite\.com|dice\.fm|ra\.co|ticketmaster\.co\.uk|seetickets\.com)$/, "event"],
+];
+export function quickKind({ page = null, file = null, url = null }) {
+  if (url && coordsFromUrl(url)) return "place";
+  let host = "";
+  try { host = new URL(page?.url ?? url ?? "").hostname.replace(/^www\./, ""); } catch {}
+  if (/(^|\.)google\.[a-z.]+$/.test(host) && /\/maps/.test(page?.url ?? url ?? "")) return "place";
+  for (const [re, kind] of HOST_KINDS) if (re.test(host)) return kind;
+  for (const [re, kind] of JSONLD_KINDS) if (page?.jsonLd && re.test(page.jsonLd)) return kind;
+  if (page?.price || /product/i.test(page?.type ?? "") || /\/products?\//.test(page?.url ?? url ?? "")) return "wishlist";
+  if (/^(article|blog)/i.test(page?.type ?? "")) return "read";
+  if (/video/i.test(page?.type ?? "")) return "watch";
+  if (/music|podcast/i.test(page?.type ?? "")) return "listen";
+  if (file?.mime === "application/pdf" && /receipt|invoice|order/i.test(file.name ?? "")) return "receipt";
+  return null;
+}
+
 // Reads the shared link: its page details, or the file it points to.
 async function gather(entry) {
   let page = null;
@@ -213,7 +255,7 @@ export async function file(entry, { session = [] } = {}) {
     const filed = await deps.fileItem({
       item: { source: "telegram", input: entry.input, notes: [] },
       page, file: fileData,
-      context: { session, collections, unsorted },
+      context: { session, collections, unsorted, corrections: await best(corrections(20), "Reading corrections") ?? [] },
     });
     const place = placeFor(entry, page);
     const cover = await coverFor(page, fileData);
@@ -223,6 +265,7 @@ export async function file(entry, { session = [] } = {}) {
       place: place ? { name: filed.place?.name ?? place.name ?? null, address: filed.place?.address ?? place.address ?? null, lat: place.lat, lon: place.lon } : null,
     });
     const collection = await best(placeInCollection(entry, filed, collections, { page, file: fileData, cover }), "Collection");
+    await best(recordFiledAs(entry.id, filedWhat(filed, collection)), "Recording the filing");
     return { ok: true, filed, collection };
   } catch (e) {
     console.error(`Filing ${entry.id} failed:`, e);
@@ -237,6 +280,8 @@ export async function file(entry, { session = [] } = {}) {
 export function pageDetails(page) {
   if (!page) return [];
   const lines = [];
+  if (page.titleFromAddress) lines.push("The page couldn’t be read, so the title below comes from the address, not the page.");
+  if (page.archived) lines.push(`Read from the Internet Archive’s copy of ${page.archived}; prices and offers may have changed.`);
   for (const [k, label] of [["siteName", "Site"], ["title", "Page title"], ["description", "Description"], ["type", "Page type"], ["published", "Published"]]) {
     if (page[k]) lines.push(`${label}: ${page[k]}`);
   }
@@ -257,8 +302,10 @@ export async function prepare(entry) {
   try {
     const { page, fileData } = await gather(entry).catch((e) => ({ page: { url: entry.input.url, error: e.message }, fileData: entry.file }));
     const place = placeFor(entry, page);
+    const guess = quickKind({ page, file: fileData, url: entry.input.url });
     await prepareEntry(entry.id, {
       title: page?.title ?? null,
+      category: guess ? KIND_LABELS[guess] : null,
       link: page?.url && page.url !== entry.input.url ? page.url : null,
       cover: await coverFor(page, fileData),
       place: place ? { lat: place.lat, lon: place.lon, name: place.name ?? null, address: place.address ?? null } : null,
@@ -277,6 +324,7 @@ export async function applyFiling(entry, filed, { collections, cover = null, fil
   await fileEntry(entry.id, filed);
   const page = cover?.type === "external" ? { image: cover.external.url } : null;
   const collection = await best(placeInCollection(entry, filed, collections, { page, file, cover: cover ? (page ? cover : { type: "file" }) : null }), "Collection");
+  await best(recordFiledAs(entry.id, filedWhat(filed, collection)), "Recording the filing");
   return { ok: true, filed, collection };
 }
 
@@ -284,7 +332,7 @@ export async function applyFiling(entry, filed, { collections, cover = null, fil
 // picked up by the sweep.
 export async function fileAll(entries, { budgetMs = 22_000, concurrency = 3, session = [] } = {}) {
   const started = Date.now();
-  const queue = [...entries];
+  const queue = entries.filter((e) => !e.duplicate);
   const results = new Map();
   const run = async () => {
     while (queue.length && Date.now() - started < budgetMs) {

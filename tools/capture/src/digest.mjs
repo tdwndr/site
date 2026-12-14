@@ -1,7 +1,8 @@
 // Messages that help use what's been saved: a nudge when something is on offer or due
 // soon, and a short weekly round-up. Nothing is sent when there's nothing to say.
-import { config, localDate, sessionLabel } from "./config.mjs";
-import { actionableItems, addedSince, databaseUrl, markReminded, STATUS, waitingItems, writeBriefing } from "./notion.mjs";
+import { config, KIND_LABELS, localDate, sessionLabel } from "./config.mjs";
+import { actionableItems, addedSince, databaseUrl, markReminded, markResurfaced, olderItems, STATUS, waitingItems, writeBriefing } from "./notion.mjs";
+import { markAsked, waitingSuggestions } from "./suggest.mjs";
 import { esc, send } from "./telegram.mjs";
 
 const DAY = 864e5;
@@ -53,27 +54,72 @@ export async function sendNudges(now = new Date()) {
   return picked.length;
 }
 
-export function weeklyMessage({ added, collections, actionable }, today, itemsLink = null) {
+// ---------- resurfacing ----------
+
+// Kinds worth bringing back up: things meant for later. Receipts and notes aren't.
+const LATER = new Set(["read", "watch", "listen", "idea", "recipe", "place", "wishlist", "reference"].map((k) => KIND_LABELS[k]));
+const RESURFACE_AFTER_DAYS = 30;
+const RESURFACE_GAP_DAYS = 90;
+const hash = (s) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+
+// Older things worth another look: ones that share tags with what's being saved now
+// come first, then a changing pick of the rest. Nothing brought up in the last three
+// months is brought up again.
+export function pickResurface(older, { recentTags = [], today, n = 2 } = {}) {
+  const tags = new Map(recentTags.map((t) => [t, (recentTags.filter((x) => x === t).length)]));
+  return older
+    .filter((i) => LATER.has(i.category) && (!i.resurfaced || i.resurfaced < addDays(today, -RESURFACE_GAP_DAYS)))
+    .map((i) => ({ i, s: (i.tags ?? []).reduce((sum, t) => sum + (tags.get(t) ?? 0) * 10, 0) + (hash(i.id + today) % 10) }))
+    .sort((a, b) => b.s - a.s)
+    .slice(0, n)
+    .map(({ i }) => i);
+}
+
+export function olderCutoff(now) {
+  return new Date(+now - RESURFACE_AFTER_DAYS * DAY).toISOString();
+}
+
+export function weeklyMessage({ added, collections, actionable, resurface = [], suggestions = [] }, today, itemsLink = null) {
   const open = actionable.filter((i) => i.status !== STATUS.done && !(i.due && i.due < today));
   const byDue = (a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999");
   const todo = open.filter((i) => i.nextStep).sort(byDue).slice(0, 8);
   const offers = open.filter((i) => i.offer && !i.nextStep).sort(byDue).slice(0, 8);
   const coming = open.filter((i) => i.due && !i.nextStep && !i.offer && i.due <= addDays(today, 14)).sort(byDue).slice(0, 8);
-  if (!added.length && !todo.length && !offers.length && !coming.length) return null;
+  if (!added.length && !todo.length && !offers.length && !coming.length && !resurface.length && !suggestions.length) return null;
   const parts = [`<b>This week</b>\n${added.length} saved${collections.length ? `, ${collections.length} new collection${collections.length === 1 ? "" : "s"}: ${collections.map((c) => `<a href="${esc(c.url)}">${esc(c.name)}</a>`).join(", ")}` : ""}.`];
   if (todo.length) parts.push(`<b>To do</b>\n${todo.map((i) => line(i, today)).join("\n")}`);
   if (offers.length) parts.push(`<b>On offer</b>\n${offers.map((i) => line(i, today)).join("\n")}`);
   if (coming.length) parts.push(`<b>Coming up</b>\n${coming.map((i) => line(i, today)).join("\n")}`);
+  if (resurface.length) parts.push(`<b>From a while ago</b>\n${resurface.map((i) => `• ${link(i)}${i.summary ? `: ${esc(i.summary.split(/(?<=\.)\s/)[0])}` : ""}`).join("\n")}`);
+  if (suggestions.length) parts.push(`<b>Suggested tidying</b>\n${suggestions.map((s, n) => `${n + 1}. ${esc(s.title)}${s.reason ? `. <i>${esc(s.reason)}</i>` : ""}`).join("\n")}`);
   if (itemsLink) parts.push(`<a href="${esc(itemsLink)}">Open Items in Notion</a>`);
   return parts.join("\n\n");
 }
 
-export async function sendWeekly(now = new Date()) {
+// One row of buttons per suggestion, numbered to match the message.
+export const suggestionButtons = (suggestions) => suggestions.map((s, n) => [
+  { text: `${n + 1}: Do it`, callback_data: `s:y:${s.id}` },
+  { text: `${n + 1}: No thanks`, callback_data: `s:n:${s.id}` },
+]);
+
+// `test` sends the message without marking anything as mentioned.
+export async function sendWeekly(now = new Date(), { test = false } = {}) {
+  const today = localDate(now).iso;
   const since = new Date(+now - 7 * DAY).toISOString();
-  const [{ items: added, collections }, actionable, itemsLink] = await Promise.all([addedSince(since), actionableItems(), databaseUrl().catch(() => null)]);
-  const text = weeklyMessage({ added, collections, actionable }, localDate(now).iso, itemsLink);
-  if (text) await send(config.ownerId, text);
-  return Boolean(text);
+  const [{ items: added, collections }, actionable, itemsLink, older, waiting] = await Promise.all([
+    addedSince(since), actionableItems(), databaseUrl().catch(() => null),
+    olderItems(olderCutoff(now)).catch(() => []), waitingSuggestions().catch(() => []),
+  ]);
+  const resurface = pickResurface(older, { recentTags: added.flatMap((i) => i.tags ?? []), today });
+  const suggestions = waiting.slice(0, 5);
+  const text = weeklyMessage({ added, collections, actionable, resurface, suggestions }, today, itemsLink);
+  if (!text) return false;
+  await send(config.ownerId, text, suggestions.length ? { reply_markup: { inline_keyboard: suggestionButtons(suggestions) } } : {});
+  if (!test) {
+    for (const i of resurface) await markResurfaced(i.id, today).catch((e) => console.warn("Couldn't mark resurfaced", e.message));
+    for (const s of suggestions) await markAsked(s.id, today).catch((e) => console.warn("Couldn't mark asked", e.message));
+  }
+  return true;
 }
 
 // ---------- the briefing at the top of the Notion page ----------
@@ -93,7 +139,7 @@ function itemLine(item, today) {
 
 // The most useful things to know on opening the page: what needs doing soon, what's on
 // offer, what's coming up, and what's new. Short, and nothing that isn't there.
-export function briefingBlocks({ actionable, added, collections, waiting }, today) {
+export function briefingBlocks({ actionable, added, collections, waiting, another = null, suggestions = [] }, today) {
   const open = actionable.filter((i) => i.status !== STATUS.done && !(i.due && i.due < today));
   const byDue = (a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999");
   const urgent = open.filter((i) => i.due && i.due <= addDays(today, 3)).sort(byDue);
@@ -110,6 +156,11 @@ export function briefingBlocks({ actionable, added, collections, waiting }, toda
   section("To do", todo);
   section("On offer", offers);
   section("Coming up", coming);
+  if (suggestions.length) {
+    blocks.push(label("Suggested tidying"), ...suggestions.slice(0, 5).map((s) => bullet([pageLink(s), ...(s.reason ? [t(`  ${s.reason}`, { color: "gray" })] : [])])));
+    blocks.push({ type: "paragraph", paragraph: { rich_text: [t("Set a suggestion’s Status to Approved to make the change, or Declined to leave things as they are. Sunday’s message has buttons for them too.", { color: "gray" })] } });
+  }
+  if (another) blocks.push(label("Worth another look"), bullet([pageLink(another), ...(another.summary ? [t(`  ${another.summary.split(/(?<=\.)\s/)[0]}`, { color: "gray" })] : [])]));
   if (!blocks.length) blocks.push({ type: "paragraph", paragraph: { rich_text: [t("Nothing needs attention right now.")] } });
   const week = [`${added.length} saved in the last 7 days`];
   if (collections.length) week.push(`new collection${collections.length === 1 ? "" : "s"}: ${collections.map((c) => c.name).join(", ")}`);
@@ -121,6 +172,11 @@ export function briefingBlocks({ actionable, added, collections, waiting }, toda
 // Rebuilds the briefing. Run after each batch and every morning, so "tomorrow" stays true.
 export async function refreshBriefing(now = new Date()) {
   const since = new Date(+now - 7 * DAY).toISOString();
-  const [{ items: added, collections }, actionable, waiting] = await Promise.all([addedSince(since), actionableItems(), waitingItems(100)]);
-  await writeBriefing(`updated ${sessionLabel(now)}`, briefingBlocks({ actionable, added, collections, waiting: waiting.length }, localDate(now).iso));
+  const today = localDate(now).iso;
+  const [{ items: added, collections }, actionable, waiting, older, suggestions] = await Promise.all([
+    addedSince(since), actionableItems(), waitingItems(100), olderItems(olderCutoff(now)).catch(() => []), waitingSuggestions().catch(() => []),
+  ]);
+  // A different older item each day, without marking it: the weekly message does that.
+  const [another] = pickResurface(older, { recentTags: added.flatMap((i) => i.tags ?? []), today, n: 1 });
+  await writeBriefing(`updated ${sessionLabel(now)}`, briefingBlocks({ actionable, added, collections, waiting: waiting.length, another, suggestions }, today));
 }

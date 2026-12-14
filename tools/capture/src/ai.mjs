@@ -40,7 +40,8 @@ export function buildContent({ item, page, file, today, context = {} }) {
   if (item.notes?.length) lines.push(`\nNotes added later:\n${item.notes.map((n) => `- ${n.text}`).join("\n")}`);
   if (page) {
     lines.push(`\nLink: ${page.url}`);
-    if (page.error) lines.push(`The page couldn't be read (${page.error}). File it from the address and their words.`);
+    if (page.error) lines.push(`The page couldn't be read (${page.error}). File it from the address and their words.${page.titleFromAddress ? " The title below was made from the address." : ""}`);
+    if (page.archived) lines.push(`Read from the Internet Archive's copy of ${page.archived}; prices and offers may have changed since.`);
     for (const [k, label] of [["siteName", "Site"], ["title", "Page title"], ["description", "Description"], ["type", "Page type"], ["published", "Published"]]) {
       if (page[k]) lines.push(`${label}: ${page[k]}`);
     }
@@ -48,7 +49,8 @@ export function buildContent({ item, page, file, today, context = {} }) {
     if (page.jsonLd) lines.push(`Structured data:\n${page.jsonLd}`);
     if (page.text) lines.push(`Page text:\n"""${page.text}"""`);
   }
-  const { session = [], collections = [], unsorted = [] } = context;
+  const { session = [], collections = [], unsorted = [], corrections = [] } = context;
+  if (corrections.length) lines.push(`\nCorrections they made by hand (newest first):\n${corrections.map((c) => `- ${c.title}${c.source ? ` (${c.source})` : ""}: filed as ${[c.filedAs.category, c.filedAs.area, c.filedAs.collection ?? "no collection"].join(", ")}; they changed it to ${[c.changedTo.category, c.changedTo.area, c.changedTo.collection ?? "no collection"].join(", ")}`).join("\n")}`);
   if (session.length) lines.push(`\nSent in the same session (minutes apart, often unrelated):\n${session.map((s) => `- ${s.title}${s.summary ? `: ${s.summary}` : ""}`).join("\n")}`);
   lines.push(collections.length
     ? `\nExisting collections:\n${collections.map((c) => `- id ${c.id}: ${c.name} (${c.area}${c.count != null ? `, ${c.count} items` : ""})${c.summary ? `. ${c.summary}` : ""}`).join("\n")}`

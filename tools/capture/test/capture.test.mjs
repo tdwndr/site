@@ -119,7 +119,7 @@ test("set-up needs the secret, creates both databases with their views, and conn
   assert.equal((await setup(new Request("https://example.test/tools/capture/setup?key=wrong"))).status, 401);
   const html = await (await runSetup()).text();
   assert.match(html, /<h1>Ready<\/h1>/);
-  assert.equal(fakes.notion.databases.size, 3);
+  assert.equal(fakes.notion.databases.size, 4);
   const items = dsByTitle(ITEMS), cols = dsByTitle(COLLECTIONS);
   for (const name of ["Sent", "Message", "Comment", "From", "Source", "Session", "Why (guess)", "Telegram message", "Area", "Collection", "Place"]) assert.ok(items.properties[name], name);
   assert.equal(items.properties.Collection.relation.data_source_id, cols.id);
@@ -156,7 +156,7 @@ test("set-up needs the secret, creates both databases with their views, and conn
   const before = fakes.notion.views.size;
   resetNotionForTests();
   await runSetup();
-  assert.equal(fakes.notion.databases.size, 3);
+  assert.equal(fakes.notion.databases.size, 4);
   assert.equal(fakes.notion.views.size, before);
   assert.equal(fakes.notion.blocks.get(PARENT).filter((b) => b.type === "callout").length, 1, "the briefing is replaced, not added again");
   assert.ok(gallery.configuration.properties.some((x) => x.property_id === items.properties.Source.id));
