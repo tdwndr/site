@@ -9,7 +9,9 @@ import { fakeServices, fakeFiling, fakeLink } from "./helpers.mjs";
 import { webhookSecret } from "../src/config.mjs";
 import { createCollection, createEntry, corrections, ensureDatabases, fileEntry, ITEMS, COLLECTIONS, SUGGESTIONS, setCollection, STATUS, SUGGESTION_STATUS, recordFiledAs } from "../src/notion.mjs";
 import { quickKind, setFilingDepsForTests } from "../src/filing.mjs";
-import { parseQuery, searchQuery } from "../src/search.mjs";
+import { parseQuery, search, searchQuery, searchReply } from "../src/search.mjs";
+import { checkPrices, compare, setPriceFetchForTests } from "../src/prices.mjs";
+import { offerFrom, parseHtml } from "../src/link.mjs";
 import { applyApproved, applyReview, likelyDuplicates, listReview } from "../src/suggest.mjs";
 import { pickResurface, sendWeekly } from "../src/digest.mjs";
 import { fetchLink, looksBlocked, titleFromAddress } from "../src/link.mjs";
@@ -58,8 +60,22 @@ test("a question mark or /find searches, rather than saving", () => {
   assert.equal(searchQuery("/find"), "");
   assert.equal(searchQuery("Nice font"), null);
   assert.equal(searchQuery("For me or present?"), null, "a comment ending in a question mark is still a comment");
-  assert.deepEqual(parseQuery("what was that recipe with miso?"), { words: ["miso"], category: "Recipes" });
-  assert.deepEqual(parseQuery("the lamp for Sophie"), { words: ["lamp", "sophie"], category: null });
+  assert.deepEqual(parseQuery("what was that recipe with miso?"), { words: ["miso"], category: "Recipes", range: null });
+  assert.deepEqual(parseQuery("the lamp for Sophie"), { words: ["lamp", "sophie"], category: null, range: null });
+});
+
+test("searches can say when: last month, in November, since October, on Friday", () => {
+  const q = (s) => parseQuery(s, "2026-12-14");
+  assert.deepEqual(q("recipes last month"), { words: [], category: "Recipes", range: { from: "2026-11-01", to: "2026-11-30", label: "last month (1 Nov to 30 Nov)" } });
+  assert.deepEqual(q("lamp in november").range, { from: "2026-11-01", to: "2026-11-30", label: "in November 2026" });
+  assert.equal(q("since october fonts").range.from, "2026-10-01");
+  assert.equal(q("since october fonts").range.to, "2026-12-14");
+  assert.deepEqual(q("on friday").range, { from: "2026-12-11", to: "2026-12-11", label: "on Friday 11 Dec" });
+  assert.equal(q("last week shoes").range.from, "2026-12-07");
+  assert.equal(q("dec 2025").range.to, "2025-12-31");
+  assert.equal(q("in may").range.from, "2026-05-01");
+  assert.deepEqual(q("may the force").words, ["may", "force"], "ordinary words aren't dates");
+  assert.equal(q("friday gig").range, null);
 });
 
 test("search finds things by their name, tags and the person's own words, best match first", async () => {
@@ -82,6 +98,14 @@ test("search finds things by their name, tags and the person's own words, best m
   assert.equal(sends().at(-1).body.text, "Nothing saved matches “zebra crossing”.");
   await hook(msg({ text: "/find" }));
   assert.match(sends().at(-1).body.text, /Add some words to search for/);
+});
+
+test("a search with a date only finds things saved then", async () => {
+  await item("Wool socks", {}, { sentAt: new Date("2026-11-20T10:00:00Z") });
+  await item("Wool hat", {}, { sentAt: new Date("2026-12-14T10:00:00Z") });
+  const r = await search("wool last month", { today: "2026-12-14" });
+  assert.deepEqual(r.items.map((i) => i.title), ["Wool socks"]);
+  assert.match(searchReply("wool last month", r), /^Saved last month \(1 Nov to 30 Nov\):\n• <a[^>]+>Wool socks<\/a>/);
 });
 
 // ---------- duplicates ----------
@@ -257,4 +281,42 @@ test("a site that refuses the bot is read as a link preview, then from the archi
   assert.equal(nothing.title, "Alpha running backpack");
   assert.equal(nothing.titleFromAddress, true);
   assert.match(nothing.error, /403/);
+});
+
+// ---------- wish list prices ----------
+
+test("prices and stock are read from a product page's structured data", () => {
+  const ld = '{"@type":"Product","name":"Lamp","offers":{"@type":"Offer","price":"36.99","priceCurrency":"GBP","availability":"https://schema.org/InStock"}}';
+  assert.deepEqual(offerFrom(ld), { price: "36.99", currency: "GBP", availability: "in stock" });
+  const page = parseHtml(`<html><head><title>Lamp</title><script type="application/ld+json">${ld}</script></head></html>`, "https://shop.example/lamp");
+  assert.equal(page.price, "36.99");
+  assert.equal(page.availability, "in stock");
+});
+
+test("a real price drop or a restock becomes an offer; noise and first looks don't", () => {
+  const seen = { amount: 40.99, currency: "GBP", checked: "2026-12-13", stock: "in stock", offer: null };
+  assert.equal(compare(seen, { price: "36.99", priceCurrency: "GBP" }).offer, "Price down to £36.99 from £40.99");
+  assert.equal(compare(seen, { price: "40.49", priceCurrency: "GBP" }).offer, undefined, "small moves are noise");
+  assert.equal(compare({ ...seen, checked: null }, { price: "30", priceCurrency: "GBP" }).offer, undefined, "the first check only sets the starting price");
+  assert.equal(compare({ ...seen, currency: "EUR" }, { price: "30", priceCurrency: "GBP" }).price, null, "another currency isn't compared");
+  assert.equal(compare({ ...seen, stock: "out of stock" }, { price: "40.99", priceCurrency: "GBP", availability: "in stock" }).offer, "Back in stock at £40.99");
+  assert.equal(compare({ ...seen, amount: 36.99, offer: "Price down to £36.99 from £40.99" }, { price: "40.99", priceCurrency: "GBP" }).offer, null, "a drop that's over is cleared");
+});
+
+test("wish list pages are checked once a day, and a drop is left for the morning nudge", async () => {
+  const lamp = await item("Price lamp", { kind: "wishlist", product: { name: "Lamp", price: 40, currency: "GBP", store: "Shop" } }, { url: "https://shop.example/price-lamp" });
+  let price = "40.00";
+  setPriceFetchForTests(async (url) => ({ url, title: "Lamp", price, priceCurrency: "GBP", availability: "in stock" }));
+  const day1 = await checkPrices({ now: new Date("2026-12-14T09:00:00Z") });
+  assert.ok(day1.checked >= 1);
+  assert.equal(fakes.notion.pages.get(lamp.id).properties["Price checked"].date.start, "2026-12-14");
+  const again = await checkPrices({ now: new Date("2026-12-14T15:00:00Z") });
+  assert.equal(again.checked, 0, "not twice in a day");
+  price = "32.00";
+  const day2 = await checkPrices({ now: new Date("2026-12-15T09:00:00Z") });
+  assert.deepEqual(day2.changes.filter((c) => c.id === lamp.id).map((c) => c.offer), ["Price down to £32 from £40"]);
+  const p = fakes.notion.pages.get(lamp.id).properties;
+  assert.equal(p.Offer.rich_text[0].text.content, "Price down to £32 from £40");
+  assert.equal(p.Amount.number, 32);
+  assert.equal(p.Reminded.date, null, "the next nudge mentions it");
 });

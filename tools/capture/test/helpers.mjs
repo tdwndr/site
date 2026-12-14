@@ -41,6 +41,8 @@ function matches(page, f) {
     if (f.date.is_not_empty) return Boolean(d);
     if (f.date.is_empty) return !d;
     if ("on_or_before" in f.date) return Boolean(d) && d.slice(0, 10) <= f.date.on_or_before;
+    if ("on_or_after" in f.date) return Boolean(d) && d.slice(0, 10) >= f.date.on_or_after;
+    if ("before" in f.date) return Boolean(d) && d.slice(0, 10) < f.date.before;
   }
   if (f.url) {
     if ("equals" in f.url) return v?.url === f.url.equals;

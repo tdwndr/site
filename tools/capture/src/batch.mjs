@@ -24,6 +24,8 @@ export function setBatchDownloadForTests(fn) { download = fn; }
 
 const weekday = (localIso) => (localIso ? new Date(`${localIso.slice(0, 10)}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" }) : null);
 
+const DETAILS_CHARS = 4000;
+
 export const FilingsFile = z.object({
   filings: z.array(z.object({ id: z.string(), filing: z.unknown() })),
 });
@@ -59,7 +61,8 @@ export async function listBatch(dir, { limit = 25 } = {}) {
       link: saved.url,
       forwardedFrom: saved.from,
       notes: saved.notes,
-      pageDetails: saved.details,
+      // Enough of the page to file it; the rest stays in Notion.
+      pageDetails: saved.details ? saved.details.slice(0, DETAILS_CHARS) : null,
       place: saved.place,
       file,
       sentWith: session.filter((s) => siblings.has(s.id)).map((s) => ({ title: s.title, summary: s.summary })),
@@ -74,7 +77,7 @@ export async function listBatch(dir, { limit = 25 } = {}) {
     collections: await listCollections(),
     profile: await profileForFiling().catch(() => []),
     corrections: await corrections(40).catch(() => []),
-    recentUnsorted: await unsortedItems({ limit: 40 }),
+    recentUnsorted: (await unsortedItems({ limit: 30 })).map((u) => ({ ...u, summary: u.summary?.slice(0, 160) ?? null })),
     items,
   };
   await writeFile(path.join(dir, "batch.json"), JSON.stringify(batch, null, 2));
