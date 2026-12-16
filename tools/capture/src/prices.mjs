@@ -14,6 +14,32 @@ export const RESTOCK = "Back in stock";
 const SEP = " · ";
 
 // An item's Offer holds what the price check saw, if anything, then what was filed.
+// Offers filed with an item whose end date has gone: the filed part is cleared, so it
+// leaves On offer and the nudges, and a line on the item says what it was. A price drop
+// or restock found by the price check has no end date, so it stays.
+export async function clearEndedOffers(today) {
+  const { items } = await ensureDatabases();
+  if (!items.properties.Offer || !items.properties["Offer ends"]) return [];
+  const pages = await queryAll(items.ds, { filter: { and: [
+    { property: "Status", select: { equals: STATUS.inbox } },
+    { property: "Offer", rich_text: { is_not_empty: true } },
+  ] } });
+  const out = [];
+  for (const p of pages) {
+    const ended = p.properties["Offer ends"]?.date?.start?.slice(0, 10);
+    if (!ended || ended >= today) continue;
+    const { watch, filed } = splitOffer(plain(p.properties.Offer));
+    if (!filed) continue;
+    await notion().pages.update({ page_id: p.id, properties: {
+      Offer: { rich_text: watch ? text(watch) : [] },
+      "Offer ends": { date: null },
+    } });
+    await notion().blocks.children.append({ block_id: p.id, children: [{ type: "paragraph", paragraph: { rich_text: text(`Offer ended ${ended}: ${filed}`) } }] });
+    out.push({ id: p.id.replace(/-/g, ""), title: plain(p.properties.Name), offer: filed, ended });
+  }
+  return out;
+}
+
 export function splitOffer(offer) {
   if (!offer) return { watch: null, filed: null };
   if (!offer.startsWith(DROP) && !offer.startsWith(RESTOCK)) return { watch: null, filed: offer };
