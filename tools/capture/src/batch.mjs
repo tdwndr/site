@@ -14,7 +14,7 @@ import { z } from "zod";
 import { AREAS, KIND_LABELS, localDate, sessionLabel } from "./config.mjs";
 import { Filing, FILING_RULES } from "./rules.mjs";
 import { corrections, itemsFromMessages, listCollections, logRun, readEntry, sessionItems, STATUS, unsortedItems, waitingItems } from "./notion.mjs";
-import { applyFiling } from "./filing.mjs";
+import { applyFiling, possibleMatches } from "./filing.mjs";
 import { refreshBriefing } from "./digest.mjs";
 import { profileForFiling } from "./profile.mjs";
 
@@ -67,11 +67,13 @@ export async function listBatch(dir, { limit = 25 } = {}) {
       file,
       sentWith: session.filter((s) => siblings.has(s.id)).map((s) => ({ title: s.title, summary: s.summary })),
       sameSession: session.filter((s) => !siblings.has(s.id)).map((s) => ({ title: s.title, summary: s.summary })),
+      // Earlier items a short note may be an update on; see "Updates" in the rules.
+      possibleMatches: await possibleMatches({ id, text: saved.text, link: saved.url, file: saved.file }).catch(() => []),
     });
   }
   const batch = {
     today: localDate(),
-    howTo: "File each item following `rules`, and write filings.json next to this file. Each filing must match `filingSchema`. Resolve relative dates (\"Friday\") against the item's own `sent` date, not today. `profile` is what's known about the person: use it for collections and guesses. `corrections` are items they refiled by hand: file similar items the way they did. Their corrections and anything marked \"Confirmed by you\" or \"Wrong\" are their own word.",
+    howTo: "File each item following `rules`, and write filings.json next to this file. Each filing must match `filingSchema`. Resolve relative dates (\"Friday\") against the item's own `sent` date, not today. `profile` is what's known about the person: use it for collections and guesses. `corrections` are items they refiled by hand: file similar items the way they did. An item with `possibleMatches` may be an update on one of them: set `about` only as the rules say. Their corrections and anything marked \"Confirmed by you\" or \"Wrong\" are their own word.",
     rules: FILING_RULES,
     filingSchema: z.toJSONSchema(Filing),
     collections: await listCollections(),
@@ -90,6 +92,7 @@ export async function applyBatch(dir) {
   const batch = JSON.parse(await readFile(path.join(dir, "batch.json"), "utf8"));
   const { filings } = FilingsFile.parse(JSON.parse(await readFile(path.join(dir, "filings.json"), "utf8")));
   const files = new Map(batch.items.map((i) => [i.id, i.file]));
+  const matches = new Map(batch.items.map((i) => [i.id, i.possibleMatches ?? []]));
   const report = [];
   for (const { id: rawId, filing } of filings) {
     const id = rawId.replace(/-/g, "");
@@ -100,7 +103,8 @@ export async function applyBatch(dir) {
       if (saved.status !== STATUS.toFile) { report.push({ id, ok: false, skipped: true, reason: `already handled: its status is now ${saved.status}` }); continue; }
       const f = files.get(id);
       const local = f?.path && f.mime.startsWith("image/") && existsSync(f.path) ? { bytes: new Uint8Array(await readFile(f.path)), mime: f.mime, name: path.basename(f.path) } : null;
-      const result = await applyFiling({ id }, parsed.data, { collections: await listCollections(), cover: saved.cover, file: local });
+      const result = await applyFiling({ id, input: { text: saved.text } }, parsed.data, { collections: await listCollections(), cover: saved.cover, file: local, matches: matches.get(id) ?? [] });
+      if (result.update) { report.push({ id, ok: true, title: parsed.data.title, update: { id: result.update.target.id, title: result.update.target.title, archived: result.update.archived } }); continue; }
       report.push({ id, ok: true, title: parsed.data.title, category: KIND_LABELS[parsed.data.kind], area: AREAS[parsed.data.area], collection: result.collection ? `${result.collection.name}${result.collection.created ? " (new)" : ""}` : null });
     } catch (e) {
       report.push({ id, ok: false, reason: e.message });
@@ -117,7 +121,9 @@ export function recap(report, when = new Date()) {
   const failed = report.filter((r) => !r.ok && !r.skipped);
   const heading = [sessionLabel(when), `${filed.length} filed`, ...(failed.length ? [`${failed.length} not filed`] : [])].join(" · ");
   const lines = [
-    ...filed.map((r) => [{ mention: r.id }, ` → ${[r.category, r.area, r.collection].filter(Boolean).join(" · ")}`]),
+    ...filed.map((r) => r.update
+      ? [{ mention: r.id }, ` → noted on `, { mention: r.update.id }, ...(r.update.archived ? [", which is now archived"] : [])]
+      : [{ mention: r.id }, ` → ${[r.category, r.area, r.collection].filter(Boolean).join(" · ")}`]),
     ...failed.map((r) => ["Not filed: ", { mention: r.id }, ` (${String(r.reason).split("\n")[0].slice(0, 160)})`]),
   ];
   return [heading, lines];
@@ -141,7 +147,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       : "Nothing waiting to be filed.");
   } else if (command === "apply") {
     const report = await applyBatch(dir);
-    for (const r of report) console.log(r.ok ? `Filed ${r.id}: ${r.title}${r.collection ? ` → ${r.collection}` : ""}` : `${r.skipped ? "Skipped" : "Not filed"} ${r.id}: ${r.reason}`);
+    for (const r of report) console.log(r.ok ? (r.update ? `Update ${r.id}: noted on “${r.update.title}”${r.update.archived ? ", archived" : ""}` : `Filed ${r.id}: ${r.title}${r.collection ? ` → ${r.collection}` : ""}`) : `${r.skipped ? "Skipped" : "Not filed"} ${r.id}: ${r.reason}`);
     const failed = report.filter((r) => !r.ok && !r.skipped).length;
     console.log(`${report.filter((r) => r.ok).length} filed, ${failed} not filed, ${report.filter((r) => r.skipped).length} skipped.`);
     if (failed) process.exitCode = 1;

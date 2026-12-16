@@ -94,7 +94,7 @@ export async function recentItems(now = new Date()) {
     sorts: [{ timestamp: "created_time", direction: "ascending" }],
   });
   const names = new Map((await listCollections().catch(() => [])).map((c) => [c.id, c.name]));
-  const filed = new Set([STATUS.inbox, STATUS.done]);
+  const filed = new Set([STATUS.inbox, STATUS.done, STATUS.archived]);
   return pages.filter((p) => filed.has(p.properties.Status?.select?.name)).map((p) => {
     const P = p.properties;
     const sent = P.Sent?.date?.start ?? p.created_time;
@@ -110,7 +110,7 @@ export async function recentItems(now = new Date()) {
       comment: plain(P.Comment) || null,
       source: plain(P.Source) || null,
       offer: plain(P.Offer) || null,
-      done: P.Status?.select?.name === STATUS.done,
+      done: P.Status?.select?.name === STATUS.done || P.Status?.select?.name === STATUS.archived,
       sent: sent.slice(0, 16),
       weekday: local.toLocaleDateString("en-GB", { weekday: "long", timeZone: config.timezone }),
       hour: Number(local.toLocaleTimeString("en-GB", { hour: "2-digit", hourCycle: "h23", timeZone: config.timezone })),

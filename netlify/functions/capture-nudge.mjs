@@ -1,10 +1,19 @@
-// Every morning: rebuilds the briefing in Notion, and sends a short Telegram message if something saved is on offer or due within
-// three days. Sends nothing when there's nothing to say.
-import { config as settings } from "../../tools/capture/src/config.mjs";
+// Every morning at 6:30 UK time: archives events that have passed, rebuilds the briefing
+// in Notion, and sends a short Telegram message if something saved is on offer or due
+// within three days. Sends nothing when there's nothing to say.
+import { config as settings, localDate, localIso } from "../../tools/capture/src/config.mjs";
 import { refreshBriefing, sendNudges } from "../../tools/capture/src/digest.mjs";
+import { archivePassedEvents } from "../../tools/capture/src/notion.mjs";
+
+// Runs at 05:30 and 06:30 UTC, and only goes ahead at 6:30 UK time, so it's 6:30 all
+// year round.
+export const isMorning = (now = new Date()) => localIso(now).slice(11, 13) === "06";
 
 export default async () => {
-  if (!settings.notionToken || !settings.notionPageId) return;
+  if (!settings.notionToken || !settings.notionPageId || !isMorning()) return;
+  // Events that have been and gone are archived, so they aren't brought up again.
+  const passed = await archivePassedEvents(localDate().iso).catch((e) => { console.warn("Couldn't archive past events:", e.message); return []; });
+  if (passed.length) console.log(`Archived ${passed.length} past event(s).`);
   // The briefing on the Notion page is rebuilt every morning, so its dates stay right.
   await refreshBriefing().catch((e) => console.warn("Couldn't update the briefing:", e.message));
   if (!settings.ownerId || !settings.telegramToken) return;
@@ -12,5 +21,4 @@ export default async () => {
   if (n) console.log(`Nudged about ${n} item(s).`);
 };
 
-// 08:00 UTC: 8am in winter, 9am in summer, UK time.
-export const config = { schedule: "0 8 * * *" };
+export const config = { schedule: "30 5,6 * * *" };

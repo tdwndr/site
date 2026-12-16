@@ -118,7 +118,7 @@ test("set-up needs the secret, creates both databases with their views, and conn
   assert.equal(cols.properties["Last added"].rollup.rollup_property_name, "Sent");
   const views = [...fakes.notion.views.values()];
   const names = (ds) => views.filter((v) => v.data_source_id === ds && !v.create_database).map((v) => v.name).sort();
-  assert.deepEqual(names(items.id), ["By area", "Coming up", "Gallery", "On offer", "Places", "Receipts", "Saved", "To do", "To file", "To read"]);
+  assert.deepEqual(names(items.id), ["Archived", "By area", "Coming up", "Gallery", "On offer", "Places", "Receipts", "Saved", "To do", "To file", "To read"]);
   assert.equal(views.find((v) => v.name === "Saved").configuration.date_property_id, items.properties.Sent.id);
   const gallery = views.find((v) => v.name === "Gallery" && v.data_source_id === items.id);
   assert.ok(gallery.configuration.properties.some((x) => x.property_id === items.properties.Source.id), "cards show where things came from");

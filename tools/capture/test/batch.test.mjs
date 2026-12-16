@@ -95,7 +95,7 @@ test("the batch lists waiting items with the rules, schema, files and notes", as
 test("applying the filings files each item and builds collections once", async () => {
   const batch = JSON.parse(await readFile(path.join(dir, "batch.json"), "utf8"));
   const byMessage = (s) => batch.items.find((i) => (i.message ?? "").includes(s)).id;
-  const base = { why: null, guess: null, filedBecause: null, offer: null, nextStep: null, tags: ["lisbon"], due: null, receipt: null, place: null, event: null, product: null, keyText: null, alsoBelong: [] };
+  const base = { why: null, guess: null, filedBecause: null, about: null, offer: null, nextStep: null, tags: ["lisbon"], due: null, receipt: null, place: null, event: null, product: null, keyText: null, alsoBelong: [] };
   await writeFile(path.join(dir, "filings.json"), JSON.stringify({ filings: [
     { id: byMessage("hotel"), filing: { ...base, kind: "place", area: "personal", title: "Hotel Lisboa", summary: "A hotel.", collection: { choice: "new", id: null, name: "Lisbon trip", summary: "Plans for Lisbon." } } },
     { id: byMessage("receipt"), filing: { ...base, kind: "receipt", area: "personal", title: "Dinner", summary: "Dinner receipt.", receipt: { merchant: "Tasca", total: 42, currency: "EUR", date: "2026-12-12", category: "food" }, collection: { choice: "new", id: null, name: "lisbon trip", summary: "Plans and costs for Lisbon." } } },

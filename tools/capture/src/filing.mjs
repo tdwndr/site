@@ -5,11 +5,12 @@
 import { fileItem as realFileItem } from "./ai.mjs";
 import { cleanUrl, coordsFromUrl, extractUrls, fetchLink as realFetchLink, rawUrls } from "./link.mjs";
 import {
-  addComment, corrections, createCollection, createEntry, fileEntry, findByLink, hasMedia, itemsFromMessages, linkSiblings, linksWithoutCover, noteResent, recordFiledAs,
+  addComment, addNote, archiveItem, corrections, findItems, isClosed, createCollection, createEntry, fileEntry, findByLink, hasMedia, itemsFromMessages, linkSiblings, linksWithoutCover, noteResent, recordFiledAs,
   listCollections, markFailed, prepareEntry, readEntry, sessionFor, sessionItems, setCollection, setCover, STATUS,
   telegramRef, trash, unfinished, unsortedItems, updateCollection, upload, uploadBlock,
 } from "./notion.mjs";
 import { collectionGallery as realCollectionGallery } from "./views.mjs";
+import { parseQuery, score } from "./search.mjs";
 import { AREAS, config, KIND_LABELS, sessionLabel } from "./config.mjs";
 
 let deps = {
@@ -83,7 +84,7 @@ export async function save({ text = "", file = null, location = null, from = nul
       const before = p.url && !file ? await best(findByLink(p.url), "Duplicate check") : null;
       if (before) {
         const words = p.text && p.text !== p.url ? p.text : null;
-        await noteResent(before.id, { sentAt, text: words, telegram, reopen: before.status === STATUS.done });
+        await noteResent(before.id, { sentAt, text: words, telegram, reopen: isClosed(before.status) });
         return { id: before.id, url: before.url, duplicate: true, session, input: { text: p.text || null, url: p.url } };
       }
       const page = await createEntry({ title: working(p.text, p.url, file), text: p.text, url: p.url, fileBlock, from, sentAt, session, telegram, source: sourceFor({ url: p.url, file, location, from }) });
@@ -136,7 +137,7 @@ export async function attachComment(comment, { messageId, sentAt }) {
 export async function absorbComment(entries, { messageId, sentAt }) {
   if (!messageId || !entries.length) return null;
   for (const x of await neighbours(messageId, sentAt)) {
-    const isNote = !x.link && !x.from && x.message && couldBeComment({ text: x.message }) && x.status !== STATUS.done;
+    const isNote = !x.link && !x.from && x.message && couldBeComment({ text: x.message }) && !isClosed(x.status);
     if (!isNote || await hasMedia(x.id)) continue;
     for (const e of entries) await addComment(e.id, x.message.trim());
     await trash(x.id);
@@ -248,15 +249,17 @@ const placeFor = (entry, page) => entry.place ?? coordsFromUrl(entry.input.url ?
 export async function file(entry, { session = [] } = {}) {
   try {
     const { page, fileData } = await gather(entry);
-    const [collections, unsorted] = await Promise.all([
+    const [collections, unsorted, matches] = await Promise.all([
       best(listCollections(), "Listing collections").then((x) => x ?? []),
       best(unsortedItems({ exclude: [entry.id] }), "Listing unsorted items").then((x) => x ?? []),
+      best(possibleMatches({ id: entry.id, text: entry.input.text, link: entry.input.url, file: fileData }), "Looking for earlier items").then((x) => x ?? []),
     ]);
     const filed = await deps.fileItem({
       item: { source: "telegram", input: entry.input, notes: [] },
       page, file: fileData,
-      context: { session, collections, unsorted, corrections: await best(corrections(20), "Reading corrections") ?? [] },
+      context: { session, collections, unsorted, matches, corrections: await best(corrections(20), "Reading corrections") ?? [] },
     });
+    if (await applyUpdate(entry, filed, matches)) return { ok: true, filed, update: true };
     const place = placeFor(entry, page);
     const cover = await coverFor(page, fileData);
     await fileEntry(entry.id, filed, {
@@ -318,9 +321,44 @@ export async function prepare(entry) {
   }
 }
 
+// Words that say how something turned out rather than what it is about.
+const UPDATE_WORDS = new Set(("bought buy ordered order purchased booked went been watched read listened finished done sorted cancelled "
+  + "already just now got gotten picked up no longer don't dont not needed want anymore any more archive it one").split(" "));
+
+// Earlier open items a short note might be about: "bought the biscuit press" is about
+// the biscuit press saved last month. Only for plain text with no link or file.
+export async function possibleMatches({ id, text, link, file }, { limit = 5 } = {}) {
+  if (link || file || !text || text.length > 200) return [];
+  const words = parseQuery(text).words.filter((w) => !UPDATE_WORDS.has(w));
+  if (!words.length) return [];
+  const found = (await findItems(words)).filter((i) => i.id !== id && i.status === STATUS.inbox);
+  return found.map((i) => ({ i, s: score(i, words) })).filter((x) => x.s >= 3).sort((a, b) => b.s - a.s).slice(0, limit)
+    .map(({ i }) => ({ id: i.id, title: i.title, category: i.category, summary: i.summary?.slice(0, 160) ?? null, sent: i.sent?.slice(0, 10) ?? null }));
+}
+
+// A message that's an update on something saved earlier ("bought it", "went on Saturday")
+// is added to that item as a note, the item is archived if the update says it's done
+// with, and the message itself is archived so it doesn't sit in the inbox. Returns
+// whether the filing was an update.
+export async function applyUpdate(entry, filed, matches) {
+  const about = filed.about;
+  if (!about) return false;
+  const target = matches.find((m) => m.id === about.id.replace(/-/g, ""));
+  if (!target) return false;
+  const note = entry.input?.text ?? filed.summary;
+  await addNote(target.id, note, { why: false });
+  if (about.archive) await archiveItem(target.id, about.reason || note);
+  await fileEntry(entry.id, filed);
+  await archiveItem(entry.id, `Update to “${target.title}”`);
+  return { target, archived: about.archive };
+}
+
 // Batch filing: writes a filing Claude made elsewhere onto the item. `file` is the
-// item's image, if any, for a new collection's cover.
-export async function applyFiling(entry, filed, { collections, cover = null, file = null } = {}) {
+// item's image, if any, for a new collection's cover. `matches` are the earlier items
+// it was allowed to call itself an update to.
+export async function applyFiling(entry, filed, { collections, cover = null, file = null, matches = [] } = {}) {
+  const update = await applyUpdate(entry, filed, matches);
+  if (update) return { ok: true, filed, update };
   await fileEntry(entry.id, filed);
   const page = cover?.type === "external" ? { image: cover.external.url } : null;
   const collection = await best(placeInCollection(entry, filed, collections, { page, file, cover: cover ? (page ? cover : { type: "file" }) : null }), "Collection");

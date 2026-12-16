@@ -31,10 +31,10 @@ function itemViews(p) {
     { name: "Saved", type: "calendar",
       configuration: { type: "calendar", date_property_id: p.Sent?.id, view_range: "month", properties: ids(p, ["Category", "Source"]) } },
     { name: "To do", type: "list", needs: ["Next step"], sorts: [{ property: "Due", direction: "ascending" }],
-      filter: { and: [{ property: "Next step", rich_text: { is_not_empty: true } }, { property: "Status", select: { does_not_equal: STATUS.done } }] },
+      filter: OPEN_FILTERS["To do"],
       configuration: { type: "list", properties: ids(p, ["Next step", "Due"]) } },
     { name: "On offer", type: "gallery", needs: ["Offer"], sorts: [{ property: "Due", direction: "ascending" }],
-      filter: { and: [{ property: "Offer", rich_text: { is_not_empty: true } }, { property: "Status", select: { does_not_equal: STATUS.done } }] },
+      filter: OPEN_FILTERS["On offer"],
       configuration: { type: "gallery", cover: { type: "page_cover" }, cover_size: "medium", cover_aspect: "cover", properties: ids(p, ["Offer", "Due", "Source"]) } },
     { name: "To file", type: "gallery", sorts: [{ property: "Sent", direction: "descending" }],
       filter: { property: "Status", select: { equals: STATUS.toFile } },
@@ -42,12 +42,23 @@ function itemViews(p) {
     { name: "To read", type: "list", sorts: [{ property: "Sent", direction: "descending" }],
       filter: { and: [{ property: "Category", select: { equals: KIND_LABELS.read } }, { property: "Status", select: { equals: STATUS.inbox } }] },
       configuration: { type: "list", properties: ids(p, ["Summary", "Sent"]) } },
+    { name: "Archived", type: "table", needs: ["Archived because"], sorts: [{ timestamp: "last_edited_time", direction: "descending" }],
+      filter: { property: "Status", select: { equals: STATUS.archived } },
+      configuration: { type: "table", properties: ids(p, ["Name", "Category", "Archived because", "Sent"]) } },
     { name: "Receipts", type: "table", sorts: [{ property: "Sent", direction: "descending" }],
       filter: { property: "Category", select: { equals: KIND_LABELS.receipt } },
       configuration: { type: "table", properties: ids(p, ["Name", "Amount", "Currency", "Sent", "Area"]) } },
   ];
   return views.filter((v) => (v.needs ?? []).every((n) => p[n]));
 }
+
+// Views that leave out what's done with. Views made before archiving only left out Done,
+// so refreshFilters brings them up to date.
+const closed = [{ property: "Status", select: { does_not_equal: STATUS.done } }, { property: "Status", select: { does_not_equal: STATUS.archived } }];
+const OPEN_FILTERS = {
+  "To do": { and: [{ property: "Next step", rich_text: { is_not_empty: true } }, ...closed] },
+  "On offer": { and: [{ property: "Offer", rich_text: { is_not_empty: true } }, ...closed] },
+};
 
 // The profile: what's current, by kind, with the evidence a click away.
 function profileViews(p) {
@@ -117,10 +128,12 @@ export async function ensureViews() {
   await ensureToFile(items, report);
   await ensureOverview(items, collections, report);
   await refreshCards(items, report);
+  await refreshFilters(items, report);
   return report;
 }
 
-// Views made before a property existed don't show it: adds it to their cards.
+// Views made before a property existed don't show it: adds it to their cards. Notion
+// gives property ids URL-encoded in some places and not in others.
 async function refreshCards(items, report) {
   const n = notion();
   const p = items.properties;
@@ -132,7 +145,7 @@ async function refreshCards(items, report) {
       for (const ref of res.results) {
         const v = await n.views.retrieve({ view_id: ref.id }).catch(() => null);
         const shown = v?.configuration?.properties;
-        if (!v || !CARDS[v.name] || !Array.isArray(shown) || shown.some((x) => x.property_id === p.Source.id)) continue;
+        if (!v || !CARDS[v.name] || !Array.isArray(shown) || shown.some((x) => decodeURIComponent(x.property_id) === decodeURIComponent(p.Source.id))) continue;
         await n.request({ path: `views/${v.id}`, method: "patch", body: { configuration: { ...v.configuration, properties: ids(p, CARDS[v.name]) } } });
         report.push([true, `${v.name}: shows Source`, null]);
       }
@@ -140,6 +153,26 @@ async function refreshCards(items, report) {
     } while (cursor);
   } catch (e) {
     report.push([false, "Showing Source on cards", e.message]);
+  }
+}
+
+// Brings older "To do" and "On offer" views up to date, so archived items drop out.
+async function refreshFilters(items, report) {
+  const n = notion();
+  try {
+    let cursor;
+    do {
+      const res = await n.views.list({ data_source_id: items.ds, start_cursor: cursor, page_size: 100 });
+      for (const ref of res.results) {
+        const v = await n.views.retrieve({ view_id: ref.id }).catch(() => null);
+        if (!v || !OPEN_FILTERS[v.name] || JSON.stringify(v.filter ?? {}).includes(STATUS.archived)) continue;
+        await n.request({ path: `views/${v.id}`, method: "patch", body: { filter: OPEN_FILTERS[v.name] } });
+        report.push([true, `${v.name}: leaves out archived items`, null]);
+      }
+      cursor = res.has_more ? res.next_cursor : undefined;
+    } while (cursor);
+  } catch (e) {
+    report.push([false, "Leaving archived items out of views", e.message]);
   }
 }
 

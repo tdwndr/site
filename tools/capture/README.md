@@ -40,7 +40,7 @@ Everything you send.
 | Property | What's in it |
 |---|---|
 | Name | A clear title: the article, product, place or merchant |
-| Status | Filing → To file (batch mode) → Inbox → Done, or “Couldn’t file” |
+| Status | Filing → To file (batch mode) → Inbox → Done or Archived, or “Couldn’t file” |
 | Category | Read later, Watch, Listen, Wish list, Receipts, Places, Recipes, Events, To-do, Ideas, Reference, Notes |
 | Area | Personal or Work |
 | Collection | The collection it belongs to, if any |
@@ -65,6 +65,7 @@ Everything you send.
 | Filed as | What filing chose: category, area and collection. Change any of them by hand and the next filing learns from it (see below). |
 | Filed because | One line on what decided where it went, such as “Comment says it's for Sophie” |
 | Resurfaced | When it was last brought back up in the weekly message |
+| Archived because | Why it was archived: “The event has passed (2026-12-10)”, “bought it”, or the update that said so |
 | Price checked, Stock | Wish list items: when the product page was last read, and whether it was in stock |
 
 Inside each item:
@@ -199,12 +200,18 @@ A link from a Maps app's share button often has the coordinates in it.
 - **Share anything** to the bot. Add a comment to say why, for example “for Sam”, “for the Lisbon trip” or “remind me Friday”.
 - **Close lots of tabs at once.** In Safari's tab overview, long-press a tab group and choose **Copy Links**, then paste the list into the bot. Each link becomes its own item, all in one session.
 - **Nothing to read.** A saved message gets a thumbs-up reaction and nothing else. The bot only writes when something goes wrong, or when something needs your attention (below).
-- **Nudges.** At 8am UK time (9am in summer), a short message if something is newly on offer, or an offer, event or task is due within three days. Each item is mentioned once, and again only when its date comes close. No message when there's nothing to say.
+- **Nudges.** At 6:30am UK time, a short message if something is newly on offer, or an offer, event or task is due within three days. Each item is mentioned once, and again only when its date comes close. No message when there's nothing to say.
 - **Find something.** Start a message with a question mark: `?font`, `?lamp sophie`, `?recipes miso`. `/find` works too. The answer lists the best matches, with links to Notion and to the original. It searches names, summaries, tags, your comments and reasons, and the site; a word like “recipes” or “podcast” narrows it to that kind. Say when to narrow it by date: `?recipes last month`, `?lamp in November`, `?fonts since October`, `?on Friday`, `?last 10 days`, `?receipts 2025`.
 - **Wish list prices.** Every product on your wish list is checked about once a day. If its price drops (by at least 3% and at least £1) or it comes back in stock, that goes at the start of its Offer, ahead of any offer filed with it (which is kept), and the next morning's nudge mentions it once. The first check only notes the price, and a page that can't be read, or only an archived copy, is left alone.
 - **Weekly message.** On Sunday evenings: how much was saved, new collections, what's worth acting on (to-dos, offers and dates in the next fortnight), a couple of older things worth another look, anything noticed, how much filing you corrected last month (first week of the month only), and any suggestions with buttons. Older things come from what you've saved more than a month ago and not marked done, preferring ones related to what you're saving now, and none comes up twice within three months.
 - **Check the messages work.** Open the set-up page with `&try=weekly` or `&try=nudge` added to its address to send that message now. A test weekly message doesn't count as having mentioned anything.
 - **Add a note.** Reply to anything you sent to add a note to that item.
+- **Archiving.** Things that are done with are archived: they stay in Notion and in search, but leave To do, On offer, the nudges and the weekly message, and show in the Archived view. It happens three ways:
+  - events are archived the morning after their date;
+  - a reply that starts “bought it”, “ordered”, “booked”, “been”, “watched it”, “read it”, “finished”, “cancelled”, “don’t need” or similar archives the item you replied to;
+  - a short message such as “bought the biscuit press” or “went to Dishoom on Saturday” is matched against what's saved. If filing is sure it's about one earlier item, it's added there as a note, that item is archived if the message says it's done with, and the message itself is archived rather than filed as something new.
+
+  Set Status back to Inbox in Notion to undo one.
 - **Browse** in Notion. Start from the Overview, or open a collection.
 
 ## How it works

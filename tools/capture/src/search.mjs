@@ -2,7 +2,7 @@
 // search over what's been saved, ranked by how well each item matches. No Claude
 // needed, so it answers straight away.
 import { KIND_LABELS, localDate } from "./config.mjs";
-import { findCollections, findItems } from "./notion.mjs";
+import { findCollections, findItems, STATUS } from "./notion.mjs";
 import { esc } from "./telegram.mjs";
 import { niceDate } from "./digest.mjs";
 
@@ -157,7 +157,7 @@ export function searchReply(q, { items, collections, more = 0, words, category, 
   const lines = range ? [`Saved ${esc(range.label)}:`] : [];
   for (const c of collections) lines.push(`• Collection: <a href="${esc(c.url)}">${esc(c.name)}</a>`);
   for (const i of items) {
-    const bits = [i.category, i.sent ? niceDate(i.sent.slice(0, 10)) : null].filter(Boolean).join(", ");
+    const bits = [i.category, i.sent ? niceDate(i.sent.slice(0, 10)) : null, i.status === STATUS.archived ? "archived" : null].filter(Boolean).join(", ");
     const original = i.link ? ` · <a href="${esc(i.link)}">${esc(i.source || "link")}</a>` : "";
     lines.push(`• <a href="${esc(i.url)}">${esc(i.title || "Untitled")}</a>${bits ? ` (${esc(bits)})` : ""}${original}`);
   }
