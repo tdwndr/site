@@ -11,7 +11,11 @@ export const PROFILE_KINDS = ["Interest", "Preference", "Habit", "Project", "Per
 export const CONFIDENCE = ["Low", "Medium", "High"];
 // "Confirmed by you" and "Wrong" are set by the person, and nothing ever overrides them.
 export const INFERENCE = { current: "Current", fading: "Fading", retired: "Retired", confirmed: "Confirmed by you", wrong: "Wrong" };
-export const STATUS = { filing: "Filing", toFile: "To file", inbox: "Inbox", done: "Done", failed: "Couldn’t file" };
+export const STATUS = { filing: "Filing", toFile: "To file", inbox: "Inbox", done: "Done", archived: "Archived", failed: "Couldn’t file" };
+// Finished with: a to-do marked done, or anything archived (an event that's passed,
+// something bought). Neither is brought up again.
+export const isClosed = (status) => status === STATUS.done || status === STATUS.archived;
+const OPEN = [{ property: "Status", select: { does_not_equal: STATUS.done } }, { property: "Status", select: { does_not_equal: STATUS.archived } }];
 export const DETAILS_HEADING = "Page details";
 export const COLLECTION_STATUS = { active: "Active", retired: "Retired" };
 // Messages sent within this long of the last one belong to the same session.
@@ -31,7 +35,7 @@ export const ITEM_PROPERTIES = {
   Name: { title: {} },
   Status: { select: { options: [
     { name: STATUS.filing, color: "gray" }, { name: STATUS.toFile, color: "yellow" }, { name: STATUS.inbox, color: "blue" },
-    { name: STATUS.done, color: "green" }, { name: STATUS.failed, color: "red" },
+    { name: STATUS.done, color: "green" }, { name: STATUS.archived, color: "default" }, { name: STATUS.failed, color: "red" },
   ] } },
   Category: { select: { options: Object.entries(KIND_LABELS).map(([k, name]) => ({ name, color: KIND_COLOURS[k] })) } },
   Area: AREA_OPTIONS,
@@ -65,6 +69,8 @@ export const ITEM_PROPERTIES = {
   "Filed because": { rich_text: {} },
   // When it was last brought back up in the weekly message.
   Resurfaced: { date: {} },
+  // Why it was archived: "The event has passed", or their own words ("Bought it").
+  "Archived because": { rich_text: {} },
   // Wish list prices: when the page was last read, and whether it was in stock.
   "Price checked": { date: {} },
   Stock: { select: { options: [
@@ -171,6 +177,13 @@ async function ensureOne(existingId, title, properties, notes) {
   if (Object.keys(missing).length) {
     current = (await n.dataSources.update({ data_source_id: ds, properties: missing })).properties;
     notes.push(`Put back ${Object.keys(missing).join(", ")} in ${title}.`);
+  }
+  // A status added later (Archived) has to exist before anything can filter on it.
+  const have = current.Status?.select?.options ?? [];
+  const add = (properties.Status?.select?.options ?? []).filter((o) => !have.some((h) => h.name === o.name));
+  if (current.Status?.select && add.length) {
+    current = (await n.dataSources.update({ data_source_id: ds, properties: { Status: { select: { options: [...have.map(({ id, name, color }) => ({ id, name, color })), ...add] } } } })).properties;
+    notes.push(`Added ${add.map((o) => o.name).join(", ")} to Status in ${title}.`);
   }
   return { database: existingId, ds, properties: current };
 }
@@ -493,14 +506,41 @@ export async function markFailed(pageId, reason) {
 export const trash = (pageId) => notion().pages.update({ page_id: pageId, in_trash: true });
 export const setCollection = (pageId, collectionId) => notion().pages.update({ page_id: pageId, properties: { Collection: { relation: [{ id: collectionId }] } } });
 
-export async function addNote(pageId, note) {
+export async function addNote(pageId, note, { why = true } = {}) {
   const n = notion();
   await n.blocks.children.append({ block_id: pageId, children: [para(`Note: ${note}`)] });
   const page = await n.pages.retrieve({ page_id: pageId });
-  if (!page.properties.Why?.rich_text?.length) {
+  if (why && !page.properties.Why?.rich_text?.length) {
     await n.pages.update({ page_id: pageId, properties: { Why: { rich_text: text(note) } } });
   }
   return page;
+}
+
+// Archives an item: it stays in Notion and in search, but isn't brought up again.
+// Setting its Status back to Inbox in Notion undoes it.
+export async function archiveItem(pageId, reason) {
+  const { items } = await ensureDatabases();
+  await notion().pages.update({ page_id: pageId, properties: {
+    Status: { select: { name: STATUS.archived } },
+    ...(items.properties["Archived because"] && reason ? { "Archived because": { rich_text: text(reason) } } : {}),
+  } });
+}
+
+// Events whose date has gone, archived the day after. Returns what was archived.
+export async function archivePassedEvents(today) {
+  const { items } = await ensureDatabases();
+  const pages = await queryAll(items.ds, { filter: { and: [
+    { property: "Category", select: { equals: KIND_LABELS.event } },
+    { property: "Status", select: { equals: STATUS.inbox } },
+    { property: "Due", date: { before: today } },
+  ] } });
+  const out = [];
+  for (const p of pages) {
+    const due = p.properties.Due?.date?.start?.slice(0, 10);
+    await archiveItem(p.id, `The event has passed (${due})`);
+    out.push({ id: p.id.replace(/-/g, ""), title: plain(p.properties.Name), due });
+  }
+  return out;
 }
 
 // Entries saved more than `olderThanMs` ago that were never filed.
@@ -677,7 +717,7 @@ export async function actionableItems() {
   if (!any.length) return [];
   const res = await notion().dataSources.query({
     data_source_id: items.ds,
-    filter: { and: [{ property: "Status", select: { does_not_equal: STATUS.done } }, { or: any }] },
+    filter: { and: [...OPEN, { or: any }] },
     page_size: 100,
   });
   return res.results.filter((x) => !x.in_trash).map(summaryOf);

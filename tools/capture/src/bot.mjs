@@ -1,6 +1,6 @@
 // Handles every message sent to the Telegram bot.
 import { config } from "./config.mjs";
-import { addNote, databaseUrl, itemsFromMessages } from "./notion.mjs";
+import { addNote, archiveItem, databaseUrl, itemsFromMessages } from "./notion.mjs";
 import { downloadFile, esc, react, send, tg } from "./telegram.mjs";
 import { absorbComment, attachComment, connectSession, couldBeComment, fileAll, save } from "./filing.mjs";
 import { search, searchQuery, searchReply } from "./search.mjs";
@@ -10,7 +10,7 @@ const HELP = `Anything sent here is filed in Notion: links, screenshots, photos,
 
 A list of links (every tab in a Safari tab group, say) is filed as separate items. A link sent again is noted on the item that has it, not saved twice.
 
-Saved messages get a thumbs-up reaction; nothing else is sent unless something goes wrong. Reply to something you sent to add a note to it.
+Saved messages get a thumbs-up reaction; nothing else is sent unless something goes wrong. Reply to something you sent to add a note to it; a reply such as “bought it” or “watched it” archives it. A message such as “bought the biscuit press” does the same for the item it’s about.
 
 To find something again, start a message with a question mark: ?font, ?lamp sophie, ?recipes. /find works too.`;
 
@@ -34,6 +34,9 @@ function pickFile(m) {
   if (d) return { id: d.file_id, mime: d.mime_type || "application/octet-stream", name: d.file_name ?? (m.voice ? "voice-note.ogg" : null), size: d.file_size };
   return null;
 }
+
+// A reply saying something is done with: "bought it", "watched it", "don't need it".
+export const FINISHED = /^\s*(?:(?:i'?ve|i have|i|we'?ve|we have|we|just|already|now)\s+)*(?:bought|got it|got one|ordered|purchased|booked|been|went|watched|read it|listened|finished|done|sorted|cancell?ed|returned|don'?t need|do not need|no longer (?:need|want)|not needed|not interested|archive)\b/i;
 
 // "Do it" and "No thanks" under a suggestion in the weekly message. The row for that
 // suggestion goes once it's answered.
@@ -91,11 +94,16 @@ export async function handleUpdate(update, later = (p) => p) {
   }
 
 
-  // A reply to something already saved adds a note to it.
+  // A reply to something already saved adds a note to it, and archives it if the note
+  // says it's done with.
   if (m.reply_to_message && m.text) {
     const ids = (await itemsFromMessages([m.reply_to_message.message_id]).catch(() => [])).map((x) => x.id);
     if (ids.length) {
-      for (const id of ids) await addNote(id, m.text);
+      const finished = FINISHED.test(m.text.replace(/[’‘]/g, "'"));
+      for (const id of ids) {
+        await addNote(id, m.text, { why: !finished });
+        if (finished) await archiveItem(id, m.text.trim().slice(0, 200));
+      }
       await saved();
       return;
     }

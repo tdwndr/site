@@ -1,7 +1,7 @@
 // Messages that help use what's been saved: a nudge when something is on offer or due
 // soon, and a short weekly round-up. Nothing is sent when there's nothing to say.
 import { config, KIND_LABELS, localDate, sessionLabel } from "./config.mjs";
-import { actionableItems, addedSince, correctionRates, databaseUrl, markReminded, markResurfaced, olderItems, STATUS, waitingItems, writeBriefing } from "./notion.mjs";
+import { actionableItems, addedSince, correctionRates, databaseUrl, isClosed, markReminded, markResurfaced, olderItems, STATUS, waitingItems, writeBriefing } from "./notion.mjs";
 import { markAsked, markNoticed, waitingNotices, waitingSuggestions } from "./suggest.mjs";
 import { esc, send } from "./telegram.mjs";
 
@@ -29,7 +29,7 @@ function line(item, today) {
 export function pickNudges(items, today) {
   const soon = addDays(today, 3);
   return items.filter((i) => {
-    if (i.status === STATUS.done) return false;
+    if (isClosed(i.status)) return false;
     const dueSoon = i.due && i.due >= today && i.due <= soon && (!i.reminded || i.reminded < addDays(i.due, -3));
     const newOffer = i.offer && !i.reminded && !(i.due && i.due < today);
     return dueSoon || newOffer;
@@ -100,7 +100,7 @@ export function filingLine(rates, today) {
 }
 
 export function weeklyMessage({ added, collections, actionable, resurface = [], suggestions = [], notices = [], filing = null }, today, itemsLink = null) {
-  const open = actionable.filter((i) => i.status !== STATUS.done && !(i.due && i.due < today));
+  const open = actionable.filter((i) => !isClosed(i.status) && !(i.due && i.due < today));
   const byDue = (a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999");
   const todo = open.filter((i) => i.nextStep).sort(byDue).slice(0, 8);
   const offers = open.filter((i) => i.offer && !i.nextStep).sort(byDue).slice(0, 8);
@@ -171,7 +171,7 @@ function itemLine(item, today) {
 // The most useful things to know on opening the page: what needs doing soon, what's on
 // offer, what's coming up, and what's new. Short, and nothing that isn't there.
 export function briefingBlocks({ actionable, added, collections, waiting, another = null, suggestions = [] }, today) {
-  const open = actionable.filter((i) => i.status !== STATUS.done && !(i.due && i.due < today));
+  const open = actionable.filter((i) => !isClosed(i.status) && !(i.due && i.due < today));
   const byDue = (a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999");
   const urgent = open.filter((i) => i.due && i.due <= addDays(today, 3)).sort(byDue);
   const todo = open.filter((i) => i.nextStep && !urgent.includes(i)).sort(byDue);

@@ -49,7 +49,8 @@ export function buildContent({ item, page, file, today, context = {} }) {
     if (page.jsonLd) lines.push(`Structured data:\n${page.jsonLd}`);
     if (page.text) lines.push(`Page text:\n"""${page.text}"""`);
   }
-  const { session = [], collections = [], unsorted = [], corrections = [] } = context;
+  const { session = [], collections = [], unsorted = [], corrections = [], matches = [] } = context;
+  if (matches.length) lines.push(`\nPossible matches: earlier items this message may be an update on:\n${matches.map((m) => `- id ${m.id}: ${m.title}${m.category ? ` [${m.category}]` : ""}${m.sent ? `, saved ${m.sent}` : ""}${m.summary ? `. ${m.summary}` : ""}`).join("\n")}`);
   if (corrections.length) lines.push(`\nCorrections they made by hand (newest first):\n${corrections.map((c) => `- ${c.title}${c.source ? ` (${c.source})` : ""}: filed as ${[c.filedAs.category, c.filedAs.area, c.filedAs.collection ?? "no collection"].join(", ")}; they changed it to ${[c.changedTo.category, c.changedTo.area, c.changedTo.collection ?? "no collection"].join(", ")}`).join("\n")}`);
   if (session.length) lines.push(`\nSent in the same session (minutes apart, often unrelated):\n${session.map((s) => `- ${s.title}${s.summary ? `: ${s.summary}` : ""}`).join("\n")}`);
   lines.push(collections.length

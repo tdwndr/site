@@ -29,7 +29,7 @@ The task runs on Sonnet: filing one item at a time is routine judgement. On Satu
    > 2. Run `npm run review:list`. Read `.batch/review.json`, follow its `rules`, and write `.batch/review-updates.json` matching `updatesSchema` (`{ "summaries": [], "suggestions": [] }` if nothing needs changing). Run `npm run review:apply`.
    > 3. Reply with what changed: profile changes, summaries updated, items moved, suggestions made and anything noticed.
 
-9. Finish with a short summary: how many items were filed, any new collections, any profile changes, suggestions or things noticed, and anything not filed and why.
+9. Finish with a short summary: how many items were filed, any updates to earlier items and what was archived, any new collections, any profile changes, suggestions or things noticed, and anything not filed and why.
 
 ## Filing in a batch
 
@@ -42,6 +42,7 @@ The task runs on Sonnet: filing one item at a time is routine judgement. On Satu
 - **Sessions:** `sameSession` lists what else was sent within a few minutes. It's often unrelated, so treat it as weak context only.
 - **Corrections:** `corrections` are items the person refiled by hand in Notion, with what filing chose and what they changed it to. They're their own word: file similar items their way.
 - **Filed because:** one line on what decided the kind and collection.
+- **Updates:** an item with `possibleMatches` is a short message that may be about one of those earlier items (“bought the biscuit press”). Set `about` only when it clearly is; the earlier item gets the message as a note and is archived if `about.archive` is true. Otherwise `about` is null, as it is for almost everything.
 - **Notes:** `notes` were added later by replying to the item in Telegram. They count as the person's own words.
 - **Profile:** `profile` is what's known about the person. Use it to file and guess better. Their corrections and anything marked "Confirmed by you" or "Wrong" are their own word.
 - **Changes to the structure:** moving older items into a collection, or starting one from them, is made straight away and logged. Merging, splitting, renaming, retiring and removing duplicates wait for the person's approval, so suggest them sparingly and never repeat one that's waiting or declined.

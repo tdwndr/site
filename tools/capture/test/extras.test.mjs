@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fakeServices, fakeFiling, fakeLink } from "./helpers.mjs";
 import { webhookSecret } from "../src/config.mjs";
-import { itemsFromMessages, correctionRates, createCollection, createEntry, corrections, ensureDatabases, fileEntry, ITEMS, COLLECTIONS, SUGGESTIONS, setCollection, STATUS, SUGGESTION_STATUS, recordFiledAs } from "../src/notion.mjs";
+import { actionableItems, archivePassedEvents, itemsFromMessages, correctionRates, createCollection, createEntry, corrections, ensureDatabases, fileEntry, ITEMS, COLLECTIONS, SUGGESTIONS, setCollection, STATUS, SUGGESTION_STATUS, recordFiledAs } from "../src/notion.mjs";
 import { quickKind, setFilingDepsForTests } from "../src/filing.mjs";
 import { parseQuery, search, searchQuery, searchReply } from "../src/search.mjs";
 import { checkPrices, compare, joinOffer, setPriceFetchForTests, splitOffer } from "../src/prices.mjs";
@@ -17,6 +17,8 @@ import { filingLine, pickResurface, sendWeekly } from "../src/digest.mjs";
 import { fetchLink, looksBlocked, titleFromAddress } from "../src/link.mjs";
 import { buildContent } from "../src/ai.mjs";
 import telegram from "../../../netlify/functions/capture-telegram.mjs";
+import { isMorning } from "../../../netlify/functions/capture-nudge.mjs";
+import { FINISHED } from "../src/bot.mjs";
 
 let fakes, dir;
 const pending = [];
@@ -35,7 +37,7 @@ const prop = (p, name) => {
   const v = p.properties[name];
   return v?.title?.[0]?.text.content ?? v?.rich_text?.[0]?.text.content ?? v?.select?.name ?? v?.url ?? v?.relation?.map((r) => r.id);
 };
-const base = { kind: "read", area: "personal", collection: { choice: "none", id: null, name: null, summary: null }, alsoBelong: [], summary: "s", why: null, guess: null, tags: [], due: null, offer: null, nextStep: null, receipt: null, place: null, event: null, product: null, keyText: null, filedBecause: null };
+const base = { kind: "read", area: "personal", collection: { choice: "none", id: null, name: null, summary: null }, alsoBelong: [], summary: "s", why: null, guess: null, tags: [], due: null, offer: null, nextStep: null, receipt: null, place: null, event: null, product: null, keyText: null, filedBecause: null, about: null };
 async function item(title, f = {}, extra = {}) {
   const e = await createEntry({ title, text: extra.text ?? title, url: extra.url ?? null, sentAt: extra.sentAt ?? new Date(), session: "s", source: extra.source ?? null });
   await fileEntry(e.id, { ...base, title, ...f });
@@ -400,4 +402,77 @@ test("wish list pages are checked once a day, and a drop is left for the morning
   assert.equal(p.Offer.rich_text[0].text.content, "Price down to £32 from £40");
   assert.equal(p.Amount.number, 32);
   assert.equal(p.Reminded.date, null, "the next nudge mentions it");
+});
+
+// ---------- archiving ----------
+
+const pageOf = (id) => fakes.notion.pages.get([...fakes.notion.pages.keys()].find((k) => k.replace(/-/g, "") === id.replace(/-/g, "")));
+
+test("events are archived the day after they happen, and drop out of what's brought up", async () => {
+  const past = await item("Jazz at the Vortex", { kind: "event", due: "2026-12-10" });
+  const soon = await item("Carol concert", { kind: "event", due: "2026-12-18" });
+  const archived = await archivePassedEvents("2026-12-16");
+  assert.deepEqual(archived.map((a) => a.title), ["Jazz at the Vortex"]);
+  assert.equal(prop(pageOf(past.id), "Status"), STATUS.archived);
+  assert.equal(prop(pageOf(past.id), "Archived because"), "The event has passed (2026-12-10)");
+  assert.equal(prop(pageOf(soon.id), "Status"), STATUS.inbox);
+  const open = (await actionableItems()).map((i) => i.title);
+  assert.ok(open.includes("Carol concert") && !open.includes("Jazz at the Vortex"));
+  assert.deepEqual(await archivePassedEvents("2026-12-16"), [], "and only once");
+});
+
+test("a reply saying it's done with archives the item; other replies are just notes", async () => {
+  for (const [reply, done] of [["bought it", true], ["I’ve just ordered one", true], ["Watched it, brilliant", true], ["don't need this any more", true],
+    ["size M", false], ["buy before Friday", false], ["the one I booked was nicer", false]]) {
+    assert.equal(FINISHED.test(reply.replace(/[’‘]/g, "'")), done, reply);
+  }
+  const share = msg({ text: "https://shop.example/kettle" });
+  await hook(share);
+  await settle();
+  await hook(msg({ text: "Bought it in the sale", reply_to_message: { message_id: share.message.message_id } }));
+  await settle();
+  const p = [...fakes.notion.pages.values()].find((x) => prop(x, "Link") === "https://shop.example/kettle");
+  assert.equal(prop(p, "Status"), STATUS.archived);
+  assert.equal(prop(p, "Archived because"), "Bought it in the sale");
+  assert.equal(prop(p, "Why"), undefined, "what happened isn't why it was saved");
+  assert.equal(fakes.notion.blocks.get(p.id).at(-1).paragraph.rich_text[0].text.content, "Note: Bought it in the sale");
+});
+
+test("a message about something saved earlier is noted on it, and archives it if it's done with", async () => {
+  const press = await item("Biscuit press", { kind: "wishlist", summary: "A stainless steel biscuit press." });
+  let seen = null;
+  setFilingDepsForTests({ fileItem: async (args) => {
+    seen = args.context.matches;
+    const hit = seen.find((m) => m.title === "Biscuit press");
+    return { ...(await fakeFiling()(args)), about: hit ? { id: hit.id, archive: true, reason: "Bought" } : null };
+  } });
+  try {
+    const before = inDs(ITEMS).length;
+    await hook(msg({ text: "bought the biscuit press" }));
+    await settle();
+    assert.deepEqual(seen.map((m) => m.title), ["Biscuit press"]);
+    assert.equal(prop(pageOf(press.id), "Status"), STATUS.archived);
+    assert.equal(prop(pageOf(press.id), "Archived because"), "Bought");
+    assert.match(JSON.stringify(fakes.notion.blocks.get(pageOf(press.id).id)), /Note: bought the biscuit press/);
+    const update = inDs(ITEMS).find((p) => prop(p, "Message") === "bought the biscuit press");
+    assert.equal(inDs(ITEMS).length, before + 1);
+    assert.equal(prop(update, "Status"), STATUS.archived);
+    assert.equal(prop(update, "Archived because"), "Update to “Biscuit press”");
+    // Links and long messages aren't looked up, and an id that wasn't offered is ignored.
+    seen = null;
+    await hook(msg({ text: "https://shop.example/biscuit-press" }));
+    await settle();
+    assert.deepEqual(seen, []);
+  } finally {
+    setFilingDepsForTests({ fileItem: fakeFiling(), fetchLink: fakeLink });
+  }
+  const buildText = buildContent({ item: { source: "telegram", input: { text: "went" } }, today: { weekday: "Wednesday", iso: "2026-12-16" }, context: { matches: [{ id: "abc", title: "Dishoom", category: "Places", sent: "2026-11-01", summary: null }] } }).at(-1).text;
+  assert.match(buildText, /Possible matches[^]*id abc: Dishoom \[Places\], saved 2026-11-01/);
+});
+
+test("the morning run goes ahead at 6:30 UK time, winter and summer", () => {
+  assert.equal(isMorning(new Date("2026-12-16T06:30:00Z")), true);
+  assert.equal(isMorning(new Date("2026-12-16T05:30:00Z")), false);
+  assert.equal(isMorning(new Date("2026-07-01T05:30:00Z")), true);
+  assert.equal(isMorning(new Date("2026-07-01T06:30:00Z")), false);
 });

@@ -51,6 +51,11 @@ export const Filing = z.object({
   }).nullable(),
   keyText: z.string().nullable(),
   filedBecause: z.string().nullable(),
+  about: z.object({
+    id: z.string(),
+    archive: z.boolean(),
+    reason: z.string().nullable(),
+  }).nullable(),
 });
 
 export const FILING_RULES = `This files things one person saves during the day: links, screenshots, photos, receipts, notes to self, forwarded messages. It works as an extension of their own memory, not as an assistant, so write about the item, never about yourself, and never address the person. They don't want to organise anything themselves. File each item so they can find it again and act on it.
@@ -102,5 +107,11 @@ Write in plain British English, calm and specific. No emoji, no hype.
 - place, event, product: fill when the item is one of those, otherwise null.
 - filedBecause: one short line on what decided the kind and collection, from the evidence, for example "Comment says it's for Sophie" or "Product page; matches the Kitchen renovation items". Plain fact, no hedging, at most 15 words.
 - keyText: for screenshots and photos of text, the few lines worth keeping verbatim (a code, a quote, an address, a booking reference). Otherwise null.
+
+Updates: when possible matches are listed, the item may be a short update on one of those earlier items rather than something new: "bought the biscuit press", "went to Dishoom on Saturday", "don't need the lamp any more".
+- about: only when the message is clearly about exactly one of the possible matches, its id. Otherwise null, which is almost always. A message that merely mentions the same topic is not an update.
+- about.archive: true when the update says the earlier item is done with: bought, ordered, booked and been, watched, read, finished, cancelled, or no longer wanted. False when it only adds something (a price, an opinion, a date).
+- about.reason: a few words on why it's done with, from their words, for example "Bought on 12 December". Null when archive is false.
+- With about set, still fill the rest of the filing for the message itself.
 
 Only use what is in the item and the page. If something isn't there, use null. Do not invent prices, dates or names.`;
