@@ -56,6 +56,7 @@ Everything you send.
 | Comment | What you wrote when sharing it, if Telegram sent that as a separate message (see below) |
 | From | For forwarded messages: who sent it first, and when |
 | Offer | A discount, code, sale or closing date shown on the page, such as “20% off with code XMAS20”. Its end date, if shown, goes in Due. |
+| Offer ends | When the offer ends, if the page says. The morning after, the offer is cleared and a line on the item says what it was, so it leaves On offer and the nudges. A price drop found by the price check has no end date and stays. |
 | Next step | When something needs doing to make use of it, one short task, such as “Book a table before Friday” |
 | Reminded | When it was last mentioned in a Telegram nudge |
 | Source | Where it came from: the website, who forwarded it, or Photo, PDF, Voice note, Location or Note. Shown on the cards. |

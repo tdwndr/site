@@ -47,6 +47,9 @@ export const ITEM_PROPERTIES = {
   Link: { url: {} },
   Due: { date: {} },
   Offer: { rich_text: {} },
+  // When the offer filed with it ends, if the page says. The morning run clears the
+  // offer after that.
+  "Offer ends": { date: {} },
   "Next step": { rich_text: {} },
   // When an item was last mentioned in a Telegram nudge, so each is mentioned sparingly.
   Reminded: { date: {} },
@@ -440,6 +443,7 @@ export async function fileEntry(pageId, f, { link = null, cover = null, place = 
     // An offer's end date goes on the calendar too, so it isn't missed.
     Due: { date: due ? { start: due } : null },
     ...(items.properties.Offer ? { Offer: { rich_text: f.offer?.summary ? text(f.offer.summary) : [] } } : {}),
+    ...(items.properties["Offer ends"] ? { "Offer ends": { date: f.offer?.summary && /^\d{4}-\d{2}-\d{2}$/.test(f.offer.ends ?? "") ? { start: f.offer.ends } : null } } : {}),
     ...(items.properties["Next step"] ? { "Next step": { rich_text: f.nextStep ? text(f.nextStep) : [] } } : {}),
     Amount: { number: typeof amount === "number" ? amount : null },
     Currency: { select: currency ? { name: currency.toUpperCase().slice(0, 10) } : null },

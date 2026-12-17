@@ -10,7 +10,7 @@ import { webhookSecret } from "../src/config.mjs";
 import { actionableItems, archivePassedEvents, itemsFromMessages, correctionRates, createCollection, createEntry, corrections, ensureDatabases, fileEntry, ITEMS, COLLECTIONS, SUGGESTIONS, setCollection, STATUS, SUGGESTION_STATUS, recordFiledAs } from "../src/notion.mjs";
 import { quickKind, setFilingDepsForTests } from "../src/filing.mjs";
 import { parseQuery, search, searchQuery, searchReply } from "../src/search.mjs";
-import { checkPrices, compare, joinOffer, setPriceFetchForTests, splitOffer } from "../src/prices.mjs";
+import { checkPrices, clearEndedOffers, compare, joinOffer, setPriceFetchForTests, splitOffer } from "../src/prices.mjs";
 import { offerFrom, parseHtml } from "../src/link.mjs";
 import { Action, applyApproved, applyReview, likelyDuplicates, listReview } from "../src/suggest.mjs";
 import { filingLine, pickResurface, sendWeekly } from "../src/digest.mjs";
@@ -475,4 +475,22 @@ test("the morning run goes ahead at 6:30 UK time, winter and summer", () => {
   assert.equal(isMorning(new Date("2026-12-16T05:30:00Z")), false);
   assert.equal(isMorning(new Date("2026-07-01T05:30:00Z")), true);
   assert.equal(isMorning(new Date("2026-07-01T06:30:00Z")), false);
+});
+
+test("offers that have ended are cleared the next morning, and a line says what they were", async () => {
+  const ended = await item("Mosaic kit", { kind: "wishlist", offer: { summary: "Order by 14 Dec for Christmas", ends: "2026-12-14" } });
+  const later = await item("Teal lamp", { kind: "wishlist", offer: { summary: "20% off with code XMAS20", ends: "2026-12-24" } });
+  // A deadline of their own isn't the offer's end.
+  const own = await item("Mug", { kind: "wishlist", due: "2026-12-10", offer: { summary: "Limited edition", ends: null } });
+  // A price drop has no end, so it stays.
+  const drop = await item("Night light", { kind: "wishlist", due: "2026-12-12", offer: { summary: "Gift sale", ends: "2026-12-12" } });
+  pageOf(drop.id).properties.Offer = { rich_text: [{ type: "text", text: { content: joinOffer("Price down to £30 from £35", "Gift sale") }, plain_text: joinOffer("Price down to £30 from £35", "Gift sale") }] };
+  const cleared = await clearEndedOffers("2026-12-16");
+  assert.deepEqual(cleared.map((c) => c.title).sort(), ["Mosaic kit", "Night light"]);
+  assert.equal(prop(pageOf(ended.id), "Offer"), undefined);
+  assert.match(JSON.stringify(fakes.notion.blocks.get(pageOf(ended.id).id)), /Offer ended 2026-12-14: Order by 14 Dec for Christmas/);
+  assert.equal(prop(pageOf(later.id), "Offer"), "20% off with code XMAS20");
+  assert.equal(prop(pageOf(own.id), "Offer"), "Limited edition");
+  assert.equal(prop(pageOf(drop.id), "Offer"), "Price down to £30 from £35");
+  assert.deepEqual(await clearEndedOffers("2026-12-16"), [], "and only once");
 });
